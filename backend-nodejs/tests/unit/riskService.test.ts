@@ -119,11 +119,11 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
       } as any);
 
       await expect(
-        riskService.submitAnswer(raId, { questionId: 'q1', optionId: 'opt1' })
+        riskService.submitAnswer(raId, { questionId: new Types.ObjectId().toString(), optionId: new Types.ObjectId().toString() })
       ).rejects.toThrow(new AppError('Cannot submit answer for a completed assessment', 409));
     });
 
-    it('should update existing answer if question was previously answered', async () => {
+    it('should update existing answer atomically using positional operator $set', async () => {
       const raId = new Types.ObjectId().toString();
       const qId = new Types.ObjectId();
       const opt1Id = new Types.ObjectId();
@@ -132,15 +132,6 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
       const mockAssessment = {
         _id: new Types.ObjectId(raId),
         status: AssessmentStatus.IN_PROGRESS,
-        answers: [
-          {
-            question: qId,
-            selectedOption: opt1Id,
-            points: 2,
-            answeredAt: new Date(),
-          },
-        ],
-        save: vi.fn().mockResolvedValue(true),
       };
 
       const mockQuestion = {
@@ -153,15 +144,98 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
 
       vi.spyOn(RiskAssessment, 'findById').mockResolvedValue(mockAssessment as any);
       vi.spyOn(RiskQuestion, 'findById').mockResolvedValue(mockQuestion as any);
+      vi.spyOn(RiskAssessment, 'updateOne').mockResolvedValue({ matchedCount: 1, modifiedCount: 1 } as any);
 
       await riskService.submitAnswer(raId, {
         questionId: qId.toString(),
         optionId: opt2Id.toString(),
       });
 
-      expect(mockAssessment.answers[0].selectedOption).toEqual(opt2Id);
-      expect(mockAssessment.answers[0].points).toBe(5);
-      expect(mockAssessment.save).toHaveBeenCalled();
+      expect(RiskAssessment.updateOne).toHaveBeenCalledWith(
+        {
+          _id: new Types.ObjectId(raId),
+          status: AssessmentStatus.IN_PROGRESS,
+          'answers.question': qId,
+        },
+        {
+          $set: {
+            'answers.$.selectedOption': opt2Id,
+            'answers.$.points': 5,
+            'answers.$.answeredAt': expect.any(Date),
+          },
+        }
+      );
+    });
+
+    it('should atomically push new answer when question was not previously answered', async () => {
+      const raId = new Types.ObjectId().toString();
+      const qId = new Types.ObjectId();
+      const optId = new Types.ObjectId();
+
+      const mockAssessment = {
+        _id: new Types.ObjectId(raId),
+        status: AssessmentStatus.IN_PROGRESS,
+      };
+
+      const mockQuestion = {
+        _id: qId,
+        options: [{ _id: optId, points: 3 }],
+      };
+
+      vi.spyOn(RiskAssessment, 'findById').mockResolvedValue(mockAssessment as any);
+      vi.spyOn(RiskQuestion, 'findById').mockResolvedValue(mockQuestion as any);
+
+      // First updateOne (positional $set) returns 0 matched; second updateOne ($push) returns 1 matched
+      vi.spyOn(RiskAssessment, 'updateOne')
+        .mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 } as any)
+        .mockResolvedValueOnce({ matchedCount: 1, modifiedCount: 1 } as any);
+
+      await riskService.submitAnswer(raId, {
+        questionId: qId.toString(),
+        optionId: optId.toString(),
+      });
+
+      expect(RiskAssessment.updateOne).toHaveBeenNthCalledWith(
+        2,
+        {
+          _id: new Types.ObjectId(raId),
+          status: AssessmentStatus.IN_PROGRESS,
+          'answers.question': { $ne: qId },
+        },
+        {
+          $push: {
+            answers: {
+              question: qId,
+              selectedOption: optId,
+              points: 3,
+              answeredAt: expect.any(Date),
+            },
+          },
+        }
+      );
+    });
+
+    it('should throw 409 if assessment gets completed while submitting answer', async () => {
+      const raId = new Types.ObjectId().toString();
+      const qId = new Types.ObjectId();
+      const optId = new Types.ObjectId();
+
+      // Initially in progress when fetched
+      vi.spyOn(RiskAssessment, 'findById')
+        .mockResolvedValueOnce({ _id: new Types.ObjectId(raId), status: AssessmentStatus.IN_PROGRESS } as any)
+        .mockResolvedValueOnce({ _id: new Types.ObjectId(raId), status: AssessmentStatus.COMPLETED } as any);
+
+      vi.spyOn(RiskQuestion, 'findById').mockResolvedValue({
+        _id: qId,
+        options: [{ _id: optId, points: 3 }],
+      } as any);
+
+      // Both atomic updates match 0 because status changed to COMPLETED in DB
+      vi.spyOn(RiskAssessment, 'updateOne').mockResolvedValue({ matchedCount: 0, modifiedCount: 0 } as any);
+
+      await expect(
+        riskService.submitAnswer(raId, { questionId: qId.toString(), optionId: optId.toString() })
+      ).rejects.toThrow(new AppError('Cannot submit answer for a completed assessment', 409));
     });
   });
 

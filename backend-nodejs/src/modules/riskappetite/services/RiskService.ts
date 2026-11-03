@@ -121,24 +121,56 @@ export class RiskService {
             throw new AppError("Option not found for the specified question", 404);
         }
 
-        // Update if already answered else push new answer
-        const existingIndex = assessment.answers.findIndex((ans) => ans.question.toString() === data.questionId);
-        if (existingIndex >= 0) {
-            assessment.answers[existingIndex].selectedOption = new Types.ObjectId(data.optionId);
-            assessment.answers[existingIndex].points = option.points;
-            assessment.answers[existingIndex].answeredAt = new Date();
-        }
-        else {
-            assessment.answers.push({
-                question: new Types.ObjectId(data.questionId),
-                selectedOption: new Types.ObjectId(data.optionId),
-                points: option.points,
-                answeredAt: new Date()
-            })
+        // Atomic update: If answer for this question already exists, update positional element.
+        // Prevents lost update anomalies from concurrent answers overwriting the entire document.
+        const questionObjectId = new Types.ObjectId(data.questionId);
+        const optionObjectId = new Types.ObjectId(data.optionId);
+        const assessmentObjectId = new Types.ObjectId(raId);
+
+        const updateResult = await RiskAssessment.updateOne(
+            {
+                _id: assessmentObjectId,
+                status: AssessmentStatus.IN_PROGRESS,
+                "answers.question": questionObjectId,
+            },
+            {
+                $set: {
+                    "answers.$.selectedOption": optionObjectId,
+                    "answers.$.points": option.points,
+                    "answers.$.answeredAt": new Date(),
+                },
+            }
+        );
+
+        // If question was not previously answered, atomically push new answer
+        if (updateResult.matchedCount === 0) {
+            const pushResult = await RiskAssessment.updateOne(
+                {
+                    _id: assessmentObjectId,
+                    status: AssessmentStatus.IN_PROGRESS,
+                    "answers.question": { $ne: questionObjectId },
+                },
+                {
+                    $push: {
+                        answers: {
+                            question: questionObjectId,
+                            selectedOption: optionObjectId,
+                            points: option.points,
+                            answeredAt: new Date(),
+                        },
+                    },
+                }
+            );
+
+            if (pushResult.matchedCount === 0) {
+                const latest = await RiskAssessment.findById(raId);
+                if (latest?.status === AssessmentStatus.COMPLETED) {
+                    throw new AppError("Cannot submit answer for a completed assessment", 409);
+                }
+            }
         }
 
-        await assessment.save();
-        logger.info({ raId, questionId: data.questionId, points: option.points }, "Answer saved successfully");
+        logger.info({ raId, questionId: data.questionId, points: option.points }, "Answer saved successfully via atomic update");
     }
 
     // Finalize assessment and compute server-side score
