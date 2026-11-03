@@ -37,27 +37,37 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
         answers: [],
       };
 
-      const mockQuery = {
-        sort: vi.fn().mockResolvedValue(mockAssessment),
-      };
-      vi.spyOn(RiskAssessment, 'findOne').mockReturnValue(mockQuery as any);
+      vi.spyOn(RiskAssessment, 'findOneAndUpdate').mockResolvedValue(mockAssessment as any);
 
       const result = await riskService.startOrResumeAssessment(clientId);
 
+      expect(RiskAssessment.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          client: new Types.ObjectId(clientId),
+          status: AssessmentStatus.IN_PROGRESS,
+        },
+        {
+          $setOnInsert: {
+            client: new Types.ObjectId(clientId),
+            status: AssessmentStatus.IN_PROGRESS,
+            answers: [],
+          },
+        },
+        {
+          upsert: true,
+          new: true,
+          setDefaultsOnInsert: true,
+        }
+      );
       expect(result.id).toBe(existingId.toString());
       expect(result.status).toBe(AssessmentStatus.IN_PROGRESS);
     });
 
-    it('should create new assessment if no active in-progress assessment exists', async () => {
+    it('should create new assessment via atomic upsert if no active in-progress assessment exists', async () => {
       const clientId = new Types.ObjectId().toString();
       const newId = new Types.ObjectId();
 
       vi.spyOn(Client, 'findById').mockResolvedValue({ _id: new Types.ObjectId(clientId) } as any);
-
-      const mockQuery = {
-        sort: vi.fn().mockResolvedValue(null),
-      };
-      vi.spyOn(RiskAssessment, 'findOne').mockReturnValue(mockQuery as any);
 
       const createdAssessment = {
         _id: newId,
@@ -65,12 +75,38 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
         status: AssessmentStatus.IN_PROGRESS,
         answers: [],
       };
-      vi.spyOn(RiskAssessment, 'create').mockResolvedValue(createdAssessment as any);
+      vi.spyOn(RiskAssessment, 'findOneAndUpdate').mockResolvedValue(createdAssessment as any);
 
       const result = await riskService.startOrResumeAssessment(clientId);
 
-      expect(RiskAssessment.create).toHaveBeenCalled();
+      expect(RiskAssessment.findOneAndUpdate).toHaveBeenCalled();
       expect(result.id).toBe(newId.toString());
+    });
+
+    it('should prevent race condition duplicates when concurrent start requests arrive', async () => {
+      const clientId = new Types.ObjectId().toString();
+      const existingId = new Types.ObjectId();
+
+      vi.spyOn(Client, 'findById').mockResolvedValue({ _id: new Types.ObjectId(clientId) } as any);
+
+      const mockAssessment = {
+        _id: existingId,
+        client: new Types.ObjectId(clientId),
+        status: AssessmentStatus.IN_PROGRESS,
+        answers: [],
+      };
+
+      // Both concurrent calls go through atomic findOneAndUpdate
+      vi.spyOn(RiskAssessment, 'findOneAndUpdate').mockResolvedValue(mockAssessment as any);
+
+      const [res1, res2] = await Promise.all([
+        riskService.startOrResumeAssessment(clientId),
+        riskService.startOrResumeAssessment(clientId),
+      ]);
+
+      expect(res1.id).toBe(existingId.toString());
+      expect(res2.id).toBe(existingId.toString());
+      expect(RiskAssessment.findOneAndUpdate).toHaveBeenCalledTimes(2);
     });
   });
 

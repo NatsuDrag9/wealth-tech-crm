@@ -54,29 +54,40 @@ export class RiskService {
             throw new AppError("Client not found", 404);
         }
 
-        let assessment = await RiskAssessment.findOne({
-            client: new Types.ObjectId(clientId),
-            status: AssessmentStatus.IN_PROGRESS,
-        }).sort({ createdAt: -1 });
+        const clientObjectId = new Types.ObjectId(clientId);
+
+        // Atomic upsert: finds active IN_PROGRESS assessment or atomically creates one.
+        // Prevents duplicate active assessments from concurrent double-clicks (TOCTOU race condition).
+        const assessment = await RiskAssessment.findOneAndUpdate(
+            {
+                client: clientObjectId,
+                status: AssessmentStatus.IN_PROGRESS,
+            },
+            {
+                $setOnInsert: {
+                    client: clientObjectId,
+                    status: AssessmentStatus.IN_PROGRESS,
+                    answers: [],
+                },
+            },
+            {
+                upsert: true,
+                new: true,
+                setDefaultsOnInsert: true,
+            }
+        );
 
         if (!assessment) {
-            assessment = await RiskAssessment.create({
-                client: new Types.ObjectId(clientId),
-                status: AssessmentStatus.IN_PROGRESS,
-                answers: [],
-            })
+            throw new AppError("Failed to start or resume assessment", 500);
+        }
 
-            logger.info({ assessmentId: assessment._id, clientId }, "New risk assessment started");
-        }
-        else {
-            logger.info({ assessmentId: assessment._id, clientId }, "Resuming active risk assessment");
-        }
+        logger.info({ assessmentId: assessment._id, clientId }, "Assessment started or resumed");
 
         return {
             id: assessment._id.toString(),
             clientId: assessment.client.toString(),
             status: assessment.status,
-            answers: assessment.answers.map((ans) => ({
+            answers: (assessment.answers || []).map((ans) => ({
                 questionId: ans.question.toString(),
                 optionId: ans.selectedOption.toString(),
                 points: ans.points,
