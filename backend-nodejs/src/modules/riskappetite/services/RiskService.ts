@@ -181,6 +181,11 @@ export class RiskService {
             throw new AppError("Assessment not found", 404);
         }
 
+        if (assessment.status === AssessmentStatus.COMPLETED) {
+            logger.warn({ raId }, "Complete assessment failed: Assessment already completed");
+            throw new AppError("Assessment is already completed and scored", 409);
+        }
+
         const totalQuestions = await RiskQuestion.countDocuments();
         if (assessment.answers.length < totalQuestions) {
             logger.warn({ raId, answeredCount: assessment.answers.length, totalQuestions }, "Complete assessment failed: Missing answers");
@@ -191,12 +196,32 @@ export class RiskService {
         const totalScore = assessment.answers.reduce((acc, ans) => acc + ans.points, 0);
         const scoreCategory = getScoreCategoryFromScore(totalScore);
 
-        assessment.status = AssessmentStatus.COMPLETED;
-        assessment.totalScore = totalScore;
-        assessment.scoreCategory = scoreCategory;
-        assessment.completedAt = new Date();
+        // Atomic Compare-And-Swap (CAS): Ensure transition only happens if status is still IN_PROGRESS.
+        // Prevents double finalization when duplicate complete requests arrive concurrently.
+        const saved = await RiskAssessment.findOneAndUpdate(
+            {
+                _id: new Types.ObjectId(raId),
+                status: AssessmentStatus.IN_PROGRESS,
+            },
+            {
+                $set: {
+                    status: AssessmentStatus.COMPLETED,
+                    totalScore,
+                    scoreCategory,
+                    completedAt: new Date(),
+                },
+            },
+            { new: true }
+        );
 
-        const saved = await assessment.save();
+        if (!saved) {
+            const latest = await RiskAssessment.findById(raId);
+            if (latest?.status === AssessmentStatus.COMPLETED) {
+                throw new AppError("Assessment is already completed and scored", 409);
+            }
+            throw new AppError("Assessment not found", 404);
+        }
+
         logger.info({ raId, totalScore, category: scoreCategory.code }, "Risk assessment completed and scored successfully");
 
         return this.mapToResultResponse(saved);

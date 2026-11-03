@@ -240,11 +240,26 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
   });
 
   describe('completeAssessment', () => {
+    it('should throw 409 if assessment is already completed', async () => {
+      const raId = new Types.ObjectId().toString();
+
+      vi.spyOn(RiskAssessment, 'findById').mockResolvedValue({
+        _id: new Types.ObjectId(raId),
+        status: AssessmentStatus.COMPLETED,
+        answers: [],
+      } as any);
+
+      await expect(riskService.completeAssessment(raId)).rejects.toThrow(
+        new AppError('Assessment is already completed and scored', 409)
+      );
+    });
+
     it('should throw 400 if not all questions have been answered', async () => {
       const raId = new Types.ObjectId().toString();
 
       vi.spyOn(RiskAssessment, 'findById').mockResolvedValue({
         _id: new Types.ObjectId(raId),
+        status: AssessmentStatus.IN_PROGRESS,
         answers: [{ question: new Types.ObjectId(), points: 3 }],
       } as any);
 
@@ -255,7 +270,53 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
       );
     });
 
-    it('should compute total score, set category, and mark status COMPLETED', async () => {
+    it('should compute total score, set category, and mark status COMPLETED via atomic CAS findOneAndUpdate', async () => {
+      const raId = new Types.ObjectId().toString();
+      const clientId = new Types.ObjectId();
+
+      const mockAssessment = {
+        _id: new Types.ObjectId(raId),
+        client: clientId,
+        status: AssessmentStatus.IN_PROGRESS,
+        answers: [
+          { question: new Types.ObjectId(), points: 10 },
+          { question: new Types.ObjectId(), points: 15 },
+          { question: new Types.ObjectId(), points: 25 },
+        ], // Total = 50 -> Moderate
+      };
+
+      const updatedAssessment = {
+        ...mockAssessment,
+        status: AssessmentStatus.COMPLETED,
+        totalScore: 50,
+        scoreCategory: { code: ScoreCategoryCode.MODERATE },
+        completedAt: new Date(),
+      };
+
+      vi.spyOn(RiskAssessment, 'findById').mockResolvedValue(mockAssessment as any);
+      vi.spyOn(RiskQuestion, 'countDocuments').mockResolvedValue(3 as any);
+      vi.spyOn(RiskAssessment, 'findOneAndUpdate').mockResolvedValue(updatedAssessment as any);
+
+      const result = await riskService.completeAssessment(raId);
+
+      expect(RiskAssessment.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          _id: new Types.ObjectId(raId),
+          status: AssessmentStatus.IN_PROGRESS,
+        },
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            status: AssessmentStatus.COMPLETED,
+            totalScore: 50,
+          }),
+        }),
+        { new: true }
+      );
+      expect(result.status).toBe(AssessmentStatus.COMPLETED);
+      expect(result.totalScore).toBe(50);
+    });
+
+    it('should prevent double finalization if another concurrent request completes it first (CAS check)', async () => {
       const raId = new Types.ObjectId().toString();
 
       const mockAssessment = {
@@ -264,24 +325,20 @@ describe('Risk Appetite Service (Lifecycle & Scoring)', () => {
         status: AssessmentStatus.IN_PROGRESS,
         answers: [
           { question: new Types.ObjectId(), points: 10 },
-          { question: new Types.ObjectId(), points: 15 },
-          { question: new Types.ObjectId(), points: 25 },
-        ], // Total = 50 -> Moderate
-        save: vi.fn().mockImplementation(function () {
-          return Promise.resolve(this);
-        }),
+        ],
       };
 
-      vi.spyOn(RiskAssessment, 'findById').mockResolvedValue(mockAssessment as any);
-      vi.spyOn(RiskQuestion, 'countDocuments').mockResolvedValue(3 as any);
+      vi.spyOn(RiskAssessment, 'findById')
+        .mockResolvedValueOnce(mockAssessment as any) // initial check passes
+        .mockResolvedValueOnce({ ...mockAssessment, status: AssessmentStatus.COMPLETED } as any); // fallback check finds completed
 
-      const result = await riskService.completeAssessment(raId);
+      vi.spyOn(RiskQuestion, 'countDocuments').mockResolvedValue(1 as any);
+      // Atomic CAS fails because status was already transitioned to COMPLETED
+      vi.spyOn(RiskAssessment, 'findOneAndUpdate').mockResolvedValue(null as any);
 
-      expect(mockAssessment.status).toBe(AssessmentStatus.COMPLETED);
-      expect(mockAssessment.totalScore).toBe(50);
-      expect(mockAssessment.scoreCategory?.code).toBe(ScoreCategoryCode.MODERATE);
-      expect(result.status).toBe(AssessmentStatus.COMPLETED);
-      expect(result.totalScore).toBe(50);
+      await expect(riskService.completeAssessment(raId)).rejects.toThrow(
+        new AppError('Assessment is already completed and scored', 409)
+      );
     });
   });
 });
