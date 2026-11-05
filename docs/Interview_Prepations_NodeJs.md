@@ -1075,6 +1075,35 @@ Here are four production concurrency issues we resolved:
 
 ---
 
+##### 5. Practical Locking & Deadlock Prevention (MongoDB vs. PostgreSQL)
+* **1. How MongoDB locks in our app (Atomic Single-Document Lock):**
+  We do not hold manual, long-lived locks. Single-document operations (`findOneAndUpdate`, `$set`, `$push`) are natively atomic at the document level for microseconds:
+  ```typescript
+  // Atomic CAS acts as a document-level lock without holding connection threads
+  const locked = await PortfolioRecommendation.findOneAndUpdate(
+    { _id: recId, status: { $nin: ['GENERATING', RecommendationStatus.PDF_GENERATED] } },
+    { $set: { status: 'GENERATING' } },
+    { new: true }
+  );
+  ```
+* **2. MongoDB vs. PostgreSQL:** PostgreSQL uses pessimistic row-level locks (`SELECT ... FOR UPDATE`), whereas MongoDB relies on optimistic atomic updates (`findOneAndUpdate` with status criteria).
+* **3. Deadlock Prevention via Global Lock Ordering (Resource Sorting):**
+  - Deadlocks are prevented by design because embedded subdocuments (`answers`, `entries`) mutate only **1 document at a time**.
+  - For multi-document updates (e.g. bulk reassigning clients), sorting the IDs alphabetically eliminates circular wait deadlocks:
+  ```typescript
+  // clientService.ts - Sort IDs to enforce identical lock acquisition order
+  const sortedClientIds = data.clientIds.sort();
+  const clientObjectIds = sortedClientIds.map((id: string) => new Types.ObjectId(id));
+
+  await Client.updateMany(
+    { _id: { $in: clientObjectIds } },
+    { $set: { relationshipManager: rmUser._id } }
+  );
+  ```
+  - *Why sorting prevents deadlocks:* If Txn 1 processes `[A, B]` and Txn 2 processes `[B, A]`, Txn 1 locks A and waits for B, while Txn 2 locks B and waits for A (circular deadlock). Sorting forces both to acquire locks in the exact order `A -> B`. Txn 2 waits at Client A before it can touch Client B, making circular deadlocks impossible.
+
+---
+
 ### 10. Architectural and Implementation Defense
 
 This section uses the **6 W's of Backend Engineering** across each component of our pipeline:

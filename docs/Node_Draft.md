@@ -717,6 +717,34 @@ In MongoDB WiredTiger, **single-document operations are ACID and strictly atomic
   return await this.mapToRecommendationResponse(current);
   ```
 
+### 5. Practical Locking & Deadlock Prevention (MongoDB vs. PostgreSQL)
+- **1. How MongoDB locks in our app (Atomic Single-Document Lock):**
+  We avoid long-lived manual locks. Operations are atomic at the document level for microseconds:
+  ```typescript
+  const locked = await PortfolioRecommendation.findOneAndUpdate(
+    { _id: recId, status: { $nin: ['GENERATING', RecommendationStatus.PDF_GENERATED] } },
+    { $set: { status: 'GENERATING' } },
+    { new: true }
+  );
+  ```
+- **2. MongoDB vs. PostgreSQL:**
+  - PostgreSQL: Pessimistic row-level locks via `SELECT ... FOR UPDATE`.
+  - MongoDB: Optimistic atomic updates via `findOneAndUpdate` / `$set`.
+- **3. Deadlock Prevention via Global Lock Ordering:**
+  - Embedded subdocuments (`answers`, `entries`) mutate only **1 document at a time**, making deadlocks impossible.
+  - Multi-document updates (bulk reassigning clients) sort IDs alphabetically so concurrent requests never lock documents in reverse order:
+  ```typescript
+  // clientService.ts - Sort IDs to eliminate circular wait deadlocks
+  const sortedClientIds = data.clientIds.sort();
+  const clientObjectIds = sortedClientIds.map((id: string) => new Types.ObjectId(id));
+
+  await Client.updateMany(
+    { _id: { $in: clientObjectIds } },
+    { $set: { relationshipManager: rmUser._id } }
+  );
+  ```
+  *(If Txn 1 has `[A, B]` and Txn 2 has `[B, A]`, Txn 1 locks A and waits for B, while Txn 2 locks B and waits for A (deadlock). Sorting forces both to follow `A -> B`, so Txn 2 waits at A before touching B).*
+
 ---
 
 ## Database Engineering: MongoDB Indexing & Execution Plans
