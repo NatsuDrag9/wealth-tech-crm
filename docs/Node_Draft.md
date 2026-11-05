@@ -794,6 +794,10 @@ Query: Find the latest completed risk assessment for a client (`findOne({ client
 * **One-Sentence Summary:**
   > *"We embed when items are few and belong to one parent (like 10 answers in an assessment) so we can read and update them in one query; we reference by ID when data is shared across multiple records (like an RM managing 500 clients) to avoid duplicate data and keep updates in one single place."*
 
+### 5. Caching Strategy Note (Distributed Systems Not Emphasized)
+* Distributed caching (e.g. Redis) is intentionally **not emphasized** here to prevent premature optimization and unnecessary complexity.
+* With under 200 approved funds in the master catalog and bounded client lookups, MongoDB's internal WiredTiger in-memory cache and compound indexes already return queries in 1–2 ms without the overhead of cache invalidation bugs.
+
 ---
 
 ## Libraries & Ecosystem Choices
