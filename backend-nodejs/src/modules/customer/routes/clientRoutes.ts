@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate, requirePermission } from '../../../common/middleware/authMiddleware';
+import { idempotencyMiddleware } from '../../../common/middleware/idempotencyMiddleware';
 import {
   getClients,
   getClientById,
@@ -39,11 +40,21 @@ router.get(
   requirePermission('client:read'),
   getBulkUploadDownloadUrl
 );
-router.post('/bulk-reassign', requirePermission('client:update'), bulkReassignRm);
+router.post(
+  '/bulk-reassign',
+  requirePermission('client:update'),
+  idempotencyMiddleware(),
+  bulkReassignRm
+);
 
 // 2. Collection CRUD routes
 router.get('/', requirePermission('client:read'), getClients);
-router.post('/', requirePermission('client:create'), createClient);
+router.post(
+  '/',
+  requirePermission('client:create'),
+  idempotencyMiddleware(),
+  createClient
+);
 
 // 3. KYC profile routes
 router.get('/:id/profile', requirePermission('clientprofile:read'), getClientProfile);

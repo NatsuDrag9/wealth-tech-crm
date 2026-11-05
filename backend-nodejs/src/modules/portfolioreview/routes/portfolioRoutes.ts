@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate, requirePermission } from '../../../common/middleware/authMiddleware';
+import { idempotencyMiddleware } from '../../../common/middleware/idempotencyMiddleware';
 import {
   getEligibleFunds,
   getFlowTypes,
@@ -63,6 +64,7 @@ router.get(
 router.post(
   '/portfolio-reviews/ecas/upload',
   requirePermission('portfolioreview:create'),
+  idempotencyMiddleware(),
   upload.single('file'),
   uploadEcasStatement
 );
@@ -108,6 +110,7 @@ router.get(
 router.post(
   '/portfolio-recommendations',
   requirePermission('portfolioreview:create'),
+  idempotencyMiddleware(),
   createRecommendation
 );
 
@@ -126,6 +129,7 @@ router.get(
 router.post(
   '/portfolio-recommendations/:id/generate-pdf',
   requirePermission('portfolioreview:update'),
+  idempotencyMiddleware(),
   triggerPdfGeneration
 );
 

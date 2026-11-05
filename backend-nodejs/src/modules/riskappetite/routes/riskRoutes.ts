@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate, requirePermission } from '../../../common/middleware/authMiddleware';
+import { idempotencyMiddleware } from '../../../common/middleware/idempotencyMiddleware';
 import {
   getQuestions,
   getLatestCompletedAssessment,
@@ -26,6 +27,7 @@ router.get(
 router.post(
   '/risk-assessments/start-assessment',
   requirePermission('riskappetite:create'),
+  idempotencyMiddleware(),
   startAssessment
 );
 
@@ -40,6 +42,7 @@ router.post(
 router.post(
   '/risk-assessments/:raId/complete-assessment',
   requirePermission('riskappetite:update'),
+  idempotencyMiddleware(),
   completeAssessment
 );
 
