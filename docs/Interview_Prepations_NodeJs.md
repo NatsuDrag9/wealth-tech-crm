@@ -730,6 +730,26 @@ When asked how to analyze query performance in MongoDB, we inspect the execution
 - **`sparse: true` Must Be Paired with `unique: true`:** A sparse index only skips documents missing the field; it does not enforce uniqueness on its own. Pairing both enforces uniqueness on non-empty values while safely allowing multiple clients without a PAN during onboarding.
 - **Covered Query:** When a query requests only fields present in the index (`_id: 0`), MongoDB resolves it directly from the index in RAM without fetching documents from disk (`totalDocsExamined: 0`).
 
+##### 5. Data Modeling Decision: When to Embed vs. When to Reference by ID
+*Question: "Why did you embed some data inside documents, but link other data using an ID?"*
+
+* **1. When We Embed Data (Subdocument Arrays):**
+  - **Rule:** When items are **few in number**, belong **only to this one parent**, and **never grow endlessly**.
+  - **Examples in our code:**
+    - `RiskAssessment.answers`: 5 to 10 questions total.
+    - `PortfolioReview.entries`: 5 to 25 fund holdings parsed from an eCAS statement.
+    - `PortfolioRecommendation.funds`: 3 to 6 selected funds in a proposed portfolio.
+  - **Why it is better:**
+    - **Single database read:** Loading the document brings all its data at once without slow joins (`$lookup`).
+    - **Safe atomic updates:** Updating an answer or holding modifies only that single document using atomic operators (`$set`, `$push`).
+* **2. When We Reference Data (Linking by ID):**
+  - **Rule:** When data is **shared across many records**, or can **grow to hundreds or thousands of items**.
+  - **Examples in our code:**
+    - `Client.relationshipManager` (links to `User`): An RM manages 500+ clients. If the RM changes their phone number or email, we update it once in the `User` collection, and all 500 clients automatically reflect the change.
+    - `funds.eligibleFund` (links to `EligibleFund` catalog): An approved mutual fund is recommended to hundreds of clients. Storing the fund ID keeps the master fund catalog in one place without duplicating fund data across every proposal.
+* **One-Sentence Interview Summary:**
+  > *"We embed when items are few and belong to one parent (like 10 answers in an assessment) so we can read and update them in one query; we reference by ID when data is shared across multiple records (like an RM managing 500 clients) to avoid duplicate data and keep updates in one single place."*
+
 #### Code References
 - **Client Model & Sparse Unique Index:** `backend-nodejs/src/modules/customer/models/Client.ts`
 - **Embedding Compound Indexes:** `backend-nodejs/src/modules/portfolioreview/models/FundDocumentEmbedding.ts`

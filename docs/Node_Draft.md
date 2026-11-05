@@ -778,6 +778,22 @@ Query: Find the latest completed risk assessment for a client (`findOne({ client
    - Compound index on `{ isin: 1, scoreCategory: 1 }`.
    - Any query searching for `isin` alone automatically uses the first prefix of this index, eliminating the need to create a redundant separate index on `isin`.
 
+### 4. Data Modeling Decision: When to Embed vs. When to Reference by ID
+* **When We Embed (Arrays inside the document):**
+  - **Rule:** When items are **few**, belong **only to one parent**, and **never grow endlessly**.
+  - **Examples:**
+    - `RiskAssessment.answers`: 5 to 10 questions.
+    - `PortfolioReview.entries`: 5 to 25 fund holdings per statement.
+    - `PortfolioRecommendation.funds`: 3 to 6 funds in a proposal.
+  - **Benefits:** Read the entire record in **1 database query** without joins; update items using atomic operators (`$set`, `$push`) without multi-document locks.
+* **When We Reference (Linking by ID to another collection):**
+  - **Rule:** When data is **shared across many records**, or can **grow to hundreds or thousands of items**.
+  - **Examples:**
+    - `Client.relationshipManager` (links to `User`): One RM manages 500+ clients. If the RM changes their phone number or email, we update it in 1 place instead of updating 500 separate client documents.
+    - `funds.eligibleFund` (links to `EligibleFund` catalog): A mutual fund is recommended to hundreds of clients. Storing the fund ID links back to one single master catalog without duplicating fund data everywhere.
+* **One-Sentence Summary:**
+  > *"We embed when items are few and belong to one parent (like 10 answers in an assessment) so we can read and update them in one query; we reference by ID when data is shared across multiple records (like an RM managing 500 clients) to avoid duplicate data and keep updates in one single place."*
+
 ---
 
 ## Libraries & Ecosystem Choices
