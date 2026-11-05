@@ -166,4 +166,99 @@ describe('Portfolio Review & Recommendation Service (SEBI Compliance)', () => {
       expect(result.funds[0].amount).toBe(50000);
     });
   });
+
+  describe('triggerPdfGeneration - Atomic Background Worker Lock', () => {
+    it('should throw 404 if recommendation is not found', async () => {
+      const recId = new Types.ObjectId().toString();
+
+      vi.spyOn(PortfolioRecommendation, 'findOneAndUpdate').mockReturnValue({
+        populate: vi.fn().mockResolvedValue(null),
+      } as any);
+
+      vi.spyOn(PortfolioRecommendation, 'findById').mockReturnValue({
+        populate: vi.fn().mockResolvedValue(null),
+      } as any);
+
+      await expect(service.triggerPdfGeneration(recId)).rejects.toThrow(
+        /Portfolio recommendation not found/
+      );
+    });
+
+    it('should acquire atomic status lock in 1 DB roundtrip (GENERATING) and trigger async PDF generation', async () => {
+      const recId = new Types.ObjectId().toString();
+      const mockRec = {
+        _id: new Types.ObjectId(recId),
+        client: new Types.ObjectId(),
+        flowType: RecommendationFlowType.NEW_PORTFOLIO,
+        status: RecommendationStatus.SAVED,
+        funds: [],
+      };
+
+      const lockedRec = {
+        ...mockRec,
+        status: RecommendationStatus.GENERATING,
+      };
+
+      // 1-roundtrip happy path: findOneAndUpdate acquires lock directly without prior findById
+      vi.spyOn(PortfolioRecommendation, 'findOneAndUpdate').mockReturnValue({
+        populate: vi.fn().mockResolvedValue(lockedRec),
+      } as any);
+      const findByIdSpy = vi.spyOn(PortfolioRecommendation, 'findById');
+
+      const generatePdfSpy = vi.spyOn(service as any, 'generatePdfAsync').mockResolvedValue(undefined);
+
+      const result = await service.triggerPdfGeneration(recId);
+
+      expect(PortfolioRecommendation.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          _id: new Types.ObjectId(recId),
+          status: { $nin: [RecommendationStatus.GENERATING, RecommendationStatus.PDF_GENERATED] },
+        },
+        { $set: { status: RecommendationStatus.GENERATING } },
+        { new: true }
+      );
+      // Confirms zero redundant read queries on the happy path
+      expect(findByIdSpy).not.toHaveBeenCalled();
+      expect(generatePdfSpy).toHaveBeenCalledWith(recId);
+      expect(result.status).toBe(RecommendationStatus.GENERATING);
+    });
+
+    it('should handle concurrent trigger calls where exactly one acquires lock and starts worker', async () => {
+      const recId = new Types.ObjectId().toString();
+      const mockRec = {
+        _id: new Types.ObjectId(recId),
+        client: new Types.ObjectId(),
+        flowType: RecommendationFlowType.NEW_PORTFOLIO,
+        status: RecommendationStatus.SAVED,
+        funds: [],
+      };
+      const lockedRec = {
+        ...mockRec,
+        status: RecommendationStatus.GENERATING,
+      };
+
+      // Simulates race condition: Call 1 acquires lock, Call 2 misses lock
+      vi.spyOn(PortfolioRecommendation, 'findOneAndUpdate')
+        .mockReturnValueOnce({ populate: vi.fn().mockResolvedValue(lockedRec) } as any)
+        .mockReturnValueOnce({ populate: vi.fn().mockResolvedValue(null) } as any);
+
+      // Call 2 fallback read gets the now GENERATING document
+      vi.spyOn(PortfolioRecommendation, 'findById').mockReturnValue({
+        populate: vi.fn().mockResolvedValue(lockedRec),
+      } as any);
+
+      const generatePdfSpy = vi.spyOn(service as any, 'generatePdfAsync').mockResolvedValue(undefined);
+
+      // Fire 2 concurrent requests simultaneously
+      const [res1, res2] = await Promise.all([
+        service.triggerPdfGeneration(recId),
+        service.triggerPdfGeneration(recId),
+      ]);
+
+      // Exactly ONE worker was launched across both concurrent calls
+      expect(generatePdfSpy).toHaveBeenCalledTimes(1);
+      expect(res1.status).toBe(RecommendationStatus.GENERATING);
+      expect(res2.status).toBe(RecommendationStatus.GENERATING);
+    });
+  });
 });

@@ -422,28 +422,41 @@ export class PortfolioReviewService {
      * Triggers non-blocking background PDF generation and returns current state (HTTP 202).
      */
     async triggerPdfGeneration(recommendationId: string): Promise<PortfolioRecommendationResponseDto> {
-        const recommendation = await PortfolioRecommendation.findById(recommendationId).populate(
-            'funds.eligibleFund'
-        );
+        const recObjectId = new Types.ObjectId(recommendationId);
 
-        if (!recommendation) {
+        // 1. Direct atomic CAS Lock: Transition status to GENERATING in a single DB roundtrip.
+        // If status is already GENERATING or PDF_GENERATED, atomic findOneAndUpdate matches nothing.
+        const lockedRecommendation = await PortfolioRecommendation.findOneAndUpdate(
+            {
+                _id: recObjectId,
+                status: { $nin: [RecommendationStatus.GENERATING, RecommendationStatus.PDF_GENERATED] },
+            },
+            {
+                $set: { status: RecommendationStatus.GENERATING },
+            },
+            { new: true }
+        ).populate('funds.eligibleFund');
+
+        // Happy Path: Lock acquired in 1 single DB operation
+        if (lockedRecommendation) {
+            this.generatePdfAsync(recommendationId).catch((err) => {
+                logger.error({ err, recommendationId }, 'Background PDF generation encountered an error');
+            });
+            return await this.mapToRecommendationResponse(lockedRecommendation);
+        }
+
+        // 2. Lock not acquired: Fallback read to differentiate between Not Found, in-flight GENERATING, or already PDF_GENERATED
+        const current = await PortfolioRecommendation.findById(recObjectId).populate('funds.eligibleFund');
+        if (!current) {
             logger.warn({ recommendationId }, 'Trigger PDF generation failed: Not found');
             throw new AppError(`Portfolio recommendation not found: ${recommendationId}`, 404);
         }
 
-        if (
-            recommendation.status === RecommendationStatus.PDF_GENERATED &&
-            recommendation.generatedDocumentUrl
-        ) {
-            return await this.mapToRecommendationResponse(recommendation);
-        }
-
-        // Fire and forget non-blocking background PDF generation
-        this.generatePdfAsync(recommendationId).catch((err) => {
-            logger.error({ err, recommendationId }, 'Background PDF generation encountered an error');
-        });
-
-        return await this.mapToRecommendationResponse(recommendation);
+        logger.info(
+            { recommendationId, status: current.status },
+            'PDF generation already in progress or completed; skipping duplicate background job'
+        );
+        return await this.mapToRecommendationResponse(current);
     }
 
     /**

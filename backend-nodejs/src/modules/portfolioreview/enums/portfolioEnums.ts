@@ -22,6 +22,7 @@ export const FLOW_TYPE_DISPLAY_NAMES: Record<RecommendationFlowType, string> = {
 
 export enum RecommendationStatus {
     SAVED = "SAVED",
+    GENERATING = "GENERATING",
     PDF_GENERATED = "PDF_GENERATED",
     PDF_FAILED = "PDF_FAILED"
 }
