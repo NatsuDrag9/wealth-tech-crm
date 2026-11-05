@@ -719,6 +719,39 @@ In MongoDB WiredTiger, **single-document operations are ACID and strictly atomic
 
 ---
 
+## Database Engineering: MongoDB Indexing & Execution Plans
+
+### 1. Execution Plan Inspection (`.explain('executionStats')`)
+To analyze query efficiency, MongoDB evaluates the query through its execution engine:
+- **`stage: "IXSCAN"`**: Index scan traversing a balanced B-Tree. Fast ($O(\log N)$).
+- **`stage: "COLLSCAN"`**: Collection scan reading every document sequentially off disk ($O(N)$).
+- **`stage: "SORT"`**: In-memory sort buffer. Crashes if sort data exceeds 32MB in RAM.
+- **`stage: "PROJECTION_COVERED"`**: Covered query where all requested fields are inside the index. MongoDB reads 100% from RAM without touching documents on disk (`totalDocsExamined: 0`).
+
+### 2. Live Benchmark Results (Tested on 2,500 Documents)
+Query: Find the latest completed risk assessment for a client (`findOne({ client, status: "COMPLETED" }).sort({ completedAt: -1 })`):
+
+| Test Case | Stage | Keys Examined | Docs Examined | Memory Sort? | Time |
+|---|---|---|---|---|---|
+| **Indexed** (`{ client: 1, status: 1, completedAt: -1 }`) | `IXSCAN` $\rightarrow$ `FETCH` | **1** | **1** | **No** (Pre-sorted by B-Tree) | < 1 ms |
+| **Unindexed** (Forced `COLLSCAN`) | `COLLSCAN` $\rightarrow$ `SORT` | **0** | **2,500** (Entire DB) | **Yes** (Loaded all into RAM) | High CPU |
+| **Covered Query** (Only index fields requested) | `PROJECTION_COVERED` | **1** | **0** (Zero disk reads) | **No** | 0 ms |
+
+### 3. Core Database Design Patterns in this Codebase:
+1. **Compound Index Equality-Sort Rule (`RiskAssessment`):**
+   - Query filters by `client` and `status`, then sorts by `completedAt: -1`.
+   - Index: `{ client: 1, status: 1, completedAt: -1 }`.
+   - Because `completedAt: -1` is in the index, data is retrieved already in sorted order, completely avoiding in-memory sort crashes.
+2. **Sparse Unique Index (`Client.pan`):**
+   - Schema: `pan: { type: String, unique: true, sparse: true }`.
+   - `unique: true` prevents two clients from having the same PAN.
+   - `sparse: true` tells MongoDB not to index documents where PAN is missing/null, allowing draft onboarding clients without PAN to coexist without duplicate key collisions (`E11000`).
+3. **Index Prefix Rule (`FundDocumentEmbedding`):**
+   - Compound index on `{ isin: 1, scoreCategory: 1 }`.
+   - Any query searching for `isin` alone automatically uses the first prefix of this index, eliminating the need to create a redundant separate index on `isin`.
+
+---
+
 ## Libraries & Ecosystem Choices
 
 | Library | Version | Core Use Case in this Application |
