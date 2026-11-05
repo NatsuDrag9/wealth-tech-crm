@@ -30,7 +30,8 @@ This document captures project interview questions, authoritative answers, key c
 6. [Fine-Grained RBAC Middleware (Role vs. Permission & DB Trade-off)](#6-fine-grained-rbac-middleware-role-vs-permission--db-trade-off)
 7. [eCAS Statement Processing, S3 Storage & SEBI Advisory Compliance Gates](#7-ecas-statement-processing-s3-storage--sebi-advisory-compliance-gates)
 8. [Risk Assessment End-to-End Flow & State Machine (IN_PROGRESS to COMPLETED)](#8-risk-assessment-end-to-end-flow--state-machine-in_progress-to-completed)
-9. [Architectural and Implementation Defense](#9-architectural-and-implementation-defense)
+9. [Concurrency & Atomic Operations (Race Conditions & High-Throughput Safety)](#9-concurrency--atomic-operations-race-conditions--high-throughput-safety)
+10. [Architectural and Implementation Defense](#10-architectural-and-implementation-defense)
    - [9.1 RAG Deepdive (Stages 1 to 6)](#91-rag-deepdive-stages-1-to-6)
      - [Stage 1: Document Ingestion & Boundary-Aware Chunking](#stage-1-document-ingestion--boundary-aware-chunking)
      - [Stage 2: Dense Embeddings & Idempotent Vector Storage](#stage-2-dense-embeddings--idempotent-vector-storage)
@@ -956,7 +957,110 @@ sequenceDiagram
 
 ---
 
-### 9. Architectural and Implementation Defense
+### 9. Concurrency & Atomic Operations (Race Conditions & High-Throughput Safety)
+
+#### Question
+> **How do you handle concurrency, race conditions, and atomic updates in your Node.js and MongoDB backend? Can you walk through specific race conditions you resolved?**
+
+#### Comprehensive Answer
+
+In MongoDB, **single-document operations (`updateOne`, `findOneAndUpdate`) are natively atomic** at the WiredTiger storage engine level. We leverage atomic operators (`$setOnInsert`, `$set` with positional `$`, `$push`, and conditional query filters) to prevent race conditions without needing heavy multi-document distributed transactions.
+
+Here are four production concurrency issues we resolved:
+
+---
+
+##### 1. Double-Click Assessment Creation (TOCTOU Race Condition)
+* **The Bug:** When an advisor rapidly double-clicks "Start Assessment", two concurrent HTTP requests arrive simultaneously. Both execute `findOne({ client, status: IN_PROGRESS })`, both find nothing (`null`), and both execute `create()`. Result: Duplicate active in-progress assessments for the same client.
+* **The Atomic Fix:** Replace two-step check-then-insert with an **atomic upsert** (`findOneAndUpdate` with `upsert: true` and `$setOnInsert`):
+  ```typescript
+  // RiskService.ts
+  const assessment = await RiskAssessment.findOneAndUpdate(
+    { client: clientObjectId, status: AssessmentStatus.IN_PROGRESS },
+    {
+      $setOnInsert: {
+        client: clientObjectId,
+        status: AssessmentStatus.IN_PROGRESS,
+        answers: [],
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  ```
+* **Why it works:** MongoDB executes the find-or-insert as a single atomic operation. Only one document is ever created; concurrent calls return the exact same in-progress document.
+
+---
+
+##### 2. Lost Updates on Rapid Answer Submissions (Read-Modify-Write Anomaly)
+* **The Bug:** When answering questions in fast succession, Request A (Q1) and Request B (Q2) both load the full assessment document in memory at the same time. Request A pushes Q1 and saves. Request B pushes Q2 to its stale in-memory array and calls `assessment.save()`, completely overwriting and erasing Q1.
+* **The Atomic Fix:** Eliminate in-memory array mutation and `save()`. Use MongoDB's **atomic positional operator (`$`)** for updates and conditional `$push` for new answers:
+  ```typescript
+  // RiskService.ts
+  // 1. In-place atomic update if question was previously answered
+  const updateResult = await RiskAssessment.updateOne(
+    { _id: assessmentObjectId, status: AssessmentStatus.IN_PROGRESS, "answers.question": questionObjectId },
+    { $set: { "answers.$.selectedOption": optionObjectId, "answers.$.points": option.points, "answers.$.answeredAt": new Date() } }
+  );
+
+  // 2. If question not yet answered, atomically push without touching other answers
+  if (updateResult.matchedCount === 0) {
+    await RiskAssessment.updateOne(
+      { _id: assessmentObjectId, status: AssessmentStatus.IN_PROGRESS, "answers.question": { $ne: questionObjectId } },
+      { $push: { answers: { question: questionObjectId, selectedOption: optionObjectId, points: option.points, answeredAt: new Date() } } }
+    );
+  }
+  ```
+* **Why it works:** Database-level granular modifications guarantee that concurrent submissions for different questions never overwrite each other.
+
+---
+
+##### 3. Double Finalization & Recalculation (CAS State Transition)
+* **The Bug:** If "Finalize Assessment" is clicked twice or submitted concurrently, both requests pass the preliminary in-memory check, recalculate scores, and overwrite the completion timestamp.
+* **The Atomic Fix:** An **atomic Compare-And-Swap (CAS)** state guard in `findOneAndUpdate`:
+  ```typescript
+  // RiskService.ts
+  const saved = await RiskAssessment.findOneAndUpdate(
+    { _id: new Types.ObjectId(raId), status: AssessmentStatus.IN_PROGRESS },
+    { $set: { status: AssessmentStatus.COMPLETED, totalScore, scoreCategory, completedAt: new Date() } },
+    { new: true }
+  );
+  if (!saved) {
+    throw new AppError("Assessment is already completed and scored", 409);
+  }
+  ```
+* **Why it works:** The database condition `{ status: AssessmentStatus.IN_PROGRESS }` acts as a lock. Exactly one request succeeds; the concurrent request matches 0 documents and fails with `409 Conflict`.
+
+---
+
+##### 4. Duplicate PDF Generation & S3 Upload Jobs (Single-Roundtrip Atomic Lock)
+* **The Bug:** Compiling recommendation PDFs takes several seconds. If an advisor clicks "Generate PDF" multiple times, multiple asynchronous worker jobs (`generatePdfAsync`) are spawned in parallel, wasting CPU and causing racing S3 uploads.
+* **The Atomic Fix:** A **single-roundtrip atomic status lock** transitioning status from `SAVED` to `GENERATING`:
+  ```typescript
+  // portfolioReviewService.ts
+  const lockedRecommendation = await PortfolioRecommendation.findOneAndUpdate(
+    {
+      _id: recObjectId,
+      status: { $nin: [RecommendationStatus.GENERATING, RecommendationStatus.PDF_GENERATED] },
+    },
+    { $set: { status: RecommendationStatus.GENERATING } },
+    { new: true }
+  ).populate('funds.eligibleFund');
+
+  // Lock acquired: spawn background worker exactly once
+  if (lockedRecommendation) {
+    this.generatePdfAsync(recommendationId).catch((err) => logger.error({ err }, 'PDF error'));
+    return await this.mapToRecommendationResponse(lockedRecommendation);
+  }
+
+  // Lock missed: return existing in-flight state without duplicate job
+  const current = await PortfolioRecommendation.findById(recObjectId).populate('funds.eligibleFund');
+  return await this.mapToRecommendationResponse(current);
+  ```
+* **Why it works:** Only the first request matches the `$nin` filter and acquires the `GENERATING` lock. All concurrent or duplicate clicks miss the filter and exit immediately without spawning duplicate background workers.
+
+---
+
+### 10. Architectural and Implementation Defense
 
 This section uses the **6 W's of Backend Engineering** across each component of our pipeline:
 1. **What was built?** (The technique)

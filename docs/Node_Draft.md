@@ -649,6 +649,76 @@ Introduces a standardized client/server boundary using `@modelcontextprotocol/sd
 
 ---
 
+## Concurrency, Race Conditions & Atomic Updates
+
+In MongoDB WiredTiger, **single-document operations are ACID and strictly atomic**. Using targeted atomic operators (`$setOnInsert`, `$set` with positional `$`, `$push`, and CAS filter conditions) guarantees high-throughput safety without needing distributed multi-document transactions:
+
+### 1. `startOrResumeAssessment` — Atomic Upsert
+* **Bug:** Double-clicking "Start Assessment" produced concurrent `findOne -> create` calls, creating duplicate `IN_PROGRESS` assessments for the same client.
+* **Fix:** Single atomic `findOneAndUpdate` with `upsert: true` and `$setOnInsert`:
+  ```typescript
+  const assessment = await RiskAssessment.findOneAndUpdate(
+    { client: clientObjectId, status: AssessmentStatus.IN_PROGRESS },
+    { $setOnInsert: { client: clientObjectId, status: AssessmentStatus.IN_PROGRESS, answers: [] } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  ```
+
+### 2. `submitAnswer` — Atomic Positional Update
+* **Bug:** Fast successive submissions loaded the full document into memory, modified `answers[]`, and called `save()`, leading to lost updates where later saves erased earlier answers.
+* **Fix:** Replace read-modify-write with atomic MongoDB operators: positional `$set` for existing answers and conditional `$push` for new answers:
+  ```typescript
+  // Update in-place if question was already answered
+  const res = await RiskAssessment.updateOne(
+    { _id: assessmentObjectId, status: AssessmentStatus.IN_PROGRESS, "answers.question": questionObjectId },
+    { $set: { "answers.$.selectedOption": optionObjectId, "answers.$.points": option.points, "answers.$.answeredAt": new Date() } }
+  );
+  // Push new answer if question was not answered yet
+  if (res.matchedCount === 0) {
+    await RiskAssessment.updateOne(
+      { _id: assessmentObjectId, status: AssessmentStatus.IN_PROGRESS, "answers.question": { $ne: questionObjectId } },
+      { $push: { answers: { question: questionObjectId, selectedOption: optionObjectId, points: option.points, answeredAt: new Date() } } }
+    );
+  }
+  ```
+
+### 3. `completeAssessment` — Atomic Compare-And-Swap (CAS) Guard
+* **Bug:** Double-clicking "Complete Assessment" allowed parallel calls to pass in-memory checks and recalculate score/completion timestamps multiple times.
+* **Fix:** Atomic CAS state transition requiring `{ status: AssessmentStatus.IN_PROGRESS }`:
+  ```typescript
+  const saved = await RiskAssessment.findOneAndUpdate(
+    { _id: new Types.ObjectId(raId), status: AssessmentStatus.IN_PROGRESS },
+    { $set: { status: AssessmentStatus.COMPLETED, totalScore, scoreCategory, completedAt: new Date() } },
+    { new: true }
+  );
+  if (!saved) throw new AppError("Assessment is already completed and scored", 409);
+  ```
+
+### 4. `triggerPdfGeneration` — Single-Roundtrip Atomic Status Lock
+* **Bug:** Rapid clicks on "Generate PDF" spawned duplicate background PDF compilation and S3 upload jobs because status remained `SAVED` until generation finished.
+* **Fix:** Direct atomic status CAS lock (`status: { $nin: ['GENERATING', 'PDF_GENERATED'] }`) in 1 DB roundtrip:
+  ```typescript
+  const locked = await PortfolioRecommendation.findOneAndUpdate(
+    {
+      _id: recObjectId,
+      status: { $nin: [RecommendationStatus.GENERATING, RecommendationStatus.PDF_GENERATED] },
+    },
+    { $set: { status: RecommendationStatus.GENERATING } },
+    { new: true }
+  ).populate('funds.eligibleFund');
+
+  // Exactly one caller acquires the lock and spawns the background worker
+  if (locked) {
+    this.generatePdfAsync(recommendationId).catch((err) => logger.error({ err }, 'PDF error'));
+    return await this.mapToRecommendationResponse(locked);
+  }
+  // Subsequent callers return the current in-flight state without duplicate work
+  const current = await PortfolioRecommendation.findById(recObjectId).populate('funds.eligibleFund');
+  return await this.mapToRecommendationResponse(current);
+  ```
+
+---
+
 ## Libraries & Ecosystem Choices
 
 | Library | Version | Core Use Case in this Application |
