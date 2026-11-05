@@ -745,6 +745,39 @@ In MongoDB WiredTiger, **single-document operations are ACID and strictly atomic
   ```
   *(If Txn 1 has `[A, B]` and Txn 2 has `[B, A]`, Txn 1 locks A and waits for B, while Txn 2 locks B and waits for A (deadlock). Sorting forces both to follow `A -> B`, so Txn 2 waits at A before touching B).*
 
+### 6. Two-Tier Idempotency Architecture (`idempotencyMiddleware.ts`)
+* **Level 1 (HTTP Middleware):** Protects against network retries by checking the `Idempotency-Key` header before running business logic.
+* **Level 2 (Database Layer):** Atomic database guards (`findOneAndUpdate` CAS, unique indexes) protect database integrity even without headers.
+
+```
+Incoming Request with 'Idempotency-Key: <UUID>'
+       │
+       ▼
+1. Compute SHA-256 hash of req.body
+       │
+       ▼
+2. Query MongoDB: IdempotencyKey.findOne({ key })
+       │
+       ├─► [Case A: Key Found & status === 'RESOLVED']
+       │     └─► Replay saved response (X-Cache-Lookup: HIT). Controller is SKIPPED.
+       │
+       ├─► [Case B: Key Found & status === 'PENDING']
+       │     └─► Return 409 Conflict ("Request currently processing").
+       │
+       ├─► [Case C: Key Found but payload hash or method does not match]
+       │     └─► Return 422 Unprocessable Entity ("Key reused with mismatched data").
+       │
+       └─► [Case D: Key NOT Found (New Request)]
+             ├─ 1. Insert record into MongoDB with status: 'PENDING'
+             ├─ 2. Call next() to run controller
+             └─ 3. Intercept response (res.json):
+                     ├── If 2xx/3xx Success: Update record to status: 'RESOLVED' with saved body
+                     └── If 4xx/5xx Error: Delete pending record to allow clean retry
+```
+
+* **Protected Endpoints:** `POST /portfolio-recommendations`, `POST /portfolio-reviews/ecas/upload`, `POST /portfolio-recommendations/:id/generate-pdf`, `POST /risk-assessments/start-assessment`, `POST /risk-assessments/:raId/complete-assessment`, `POST /clients`, `POST /clients/bulk-reassign`.
+* **Automatic Eviction:** Cleaned up automatically after 24 hours via MongoDB TTL index (`expireAfterSeconds: 86400`).
+
 ---
 
 ## Database Engineering: MongoDB Indexing & Execution Plans

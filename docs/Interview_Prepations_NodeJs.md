@@ -1124,6 +1124,72 @@ Here are four production concurrency issues we resolved:
 
 ---
 
+##### 6. Two-Tier Idempotency Architecture (Preventing Duplicate Financial Operations)
+*Question: "How do you prevent duplicate financial proposals or repeated S3 file uploads when a network disconnects or an AI agent retries?"*
+
+We implement a **Two-Tier Idempotency Architecture** (the standard Stripe / AWS pattern):
+- **Level 1 (HTTP Middleware):** Protects against network retries by checking the `Idempotency-Key` header before any business logic runs.
+- **Level 2 (Database Layer):** Protects database integrity using atomic CAS guards and unique indexes even if a request lacks the header.
+
+```
+[Client / AI Agent Retry]
+         │
+         ▼
+┌──────────────────────────────────────┐
+│  Level 1: idempotencyMiddleware      │  <-- Intercepts retry via Idempotency-Key header
+│  (X-Cache-Lookup: HIT)               │      Replays saved response in 1ms without touching DB!
+└──────────────────────────────────────┘
+         │ (Only first unique request passes)
+         ▼
+┌──────────────────────────────────────┐
+│  Level 2: Database Constraints       │  <-- Hard safety net (CAS status guards, unique PAN)
+│  (Atomic findOneAndUpdate)           │      Guarantees no data corruption occurs
+└──────────────────────────────────────┘
+```
+
+###### Complete Execution Flow of `idempotencyMiddleware.ts`:
+
+```
+Incoming Request with 'Idempotency-Key: <UUID>'
+       │
+       ▼
+1. Compute SHA-256 hash of req.body
+       │
+       ▼
+2. Query MongoDB: IdempotencyKey.findOne({ key })
+       │
+       ├─► [Case A: Key Found & status === 'RESOLVED']
+       │     └─► Return saved response immediately (X-Cache-Lookup: HIT). Controller is SKIPPED.
+       │
+       ├─► [Case B: Key Found & status === 'PENDING']
+       │     └─► Return 409 Conflict ("A request with this key is currently being processed").
+       │
+       ├─► [Case C: Key Found but payload hash or method does not match]
+       │     └─► Return 422 Unprocessable Entity ("Idempotency key reused with mismatched data").
+       │
+       └─► [Case D: Key NOT Found (New Request)]
+             ├─ 1. Insert record into MongoDB with status: 'PENDING'
+             ├─ 2. Call next() to run controller and domain services
+             └─ 3. Intercept response (res.json):
+                     ├── If 2xx/3xx Success: Update record to status: 'RESOLVED' with saved response body
+                     └── If 4xx/5xx Error: Delete pending record so the user can cleanly retry
+```
+
+**Why This Matters in Practice:**
+1. **Database Shielding:** When thousands of clients retry during a network blip (a "retry storm"), Level 1 intercepts them at the edge, shielding our database from overload.
+2. **Automatic 24-Hour Cleanup:** Stored in MongoDB collection `idempotencykeys` with a TTL index (`expireAfterSeconds: 86400`) so records auto-delete after 24 hours without manual cron maintenance.
+
+**Key Endpoints Protected:**
+- `POST /portfolio-recommendations` (creates portfolio proposals)
+- `POST /portfolio-reviews/ecas/upload` (uploads eCAS PDFs to S3 and parses mutual funds)
+- `POST /portfolio-recommendations/:id/generate-pdf` (triggers background PDF compilation)
+- `POST /risk-assessments/start-assessment` (initializes or resumes questionnaires)
+- `POST /risk-assessments/:raId/complete-assessment` (finalizes risk scores)
+- `POST /clients` (onboards new clients)
+- `POST /clients/bulk-reassign` (reassigns client portfolios in bulk)
+
+---
+
 ### 10. Architectural and Implementation Defense
 
 This section uses the **6 W's of Backend Engineering** across each component of our pipeline:
