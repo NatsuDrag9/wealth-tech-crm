@@ -30,6 +30,7 @@ const clientSchema = new Schema<IClient>(
             type: String,
             trim: true,
             uppercase: true,
+            unique: true,
             sparse: true,
             match: [/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/, 'Invalid Indian PAN format (e.g. ABCDE1234F)'],
         },
