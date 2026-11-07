@@ -796,6 +796,7 @@ Incoming Request with 'Idempotency-Key: <UUID>'
 
 * **Protected Endpoints:** `POST /portfolio-recommendations`, `POST /portfolio-reviews/ecas/upload`, `POST /portfolio-recommendations/:id/generate-pdf`, `POST /risk-assessments/start-assessment`, `POST /risk-assessments/:raId/complete-assessment`, `POST /clients`, `POST /clients/bulk-reassign`.
 * **How Cached Data Is Sent Back:** When a duplicate key with status `'RESOLVED'` is detected, the middleware immediately returns `res.status(existing.statusCode).json(existing.responseBody)` with headers `X-Cache-Lookup: HIT` and `X-Idempotency-Key`, skipping controller execution and database queries entirely.
+* **Frontend Flow Integration:** Drawers like `BulkReassignDrawer.tsx` and `ProposalDrawer.tsx` supply an `Idempotency-Key` header with a unique UUID to prevent double-submissions on network retries.
 * **Automatic Eviction:** Cleaned up automatically after 24 hours via MongoDB TTL index (`expireAfterSeconds: 86400`).
 
 ---

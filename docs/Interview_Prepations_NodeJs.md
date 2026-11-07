@@ -182,7 +182,56 @@ However, from the frontend application and user experience perspective, the hand
 ##### 4. Logout Session Termination (`POST /auth/logout`)
 - The server clears the cookie via `res.clearCookie('refreshToken', { httpOnly: true, sameSite: 'strict' })`, permanently terminating the session in the client's browser.
 
+##### 5. Corresponding Frontend Flow & Silent Re-Auth Mutex (`baseApi.ts`)
+
+In the frontend, authentication state and token refresh are handled seamlessly across Redux and RTK Query:
+
+```
+[Protected Page / API Call]
+             │
+             ▼
+    Does request fail with 401?
+             │
+      ┌──────┴──────┐
+      │ NO          │ YES (15-min Access Token Expired)
+      ▼             ▼
+[Normal Render]  baseQueryWithReauth (baseApi.ts)
+                    │
+                    ├─► Check refreshPromise mutex:
+                    │     • If null: Initialize POST /auth/refresh
+                    │     • If in-flight: Await same shared promise
+                    │
+                    ├─► Refresh SUCCESS (200):
+                    │     • dispatch(setCredentials({ accessToken, user }))
+                    │     • Replay original failed request with new Bearer token
+                    │
+                    └─► Refresh FAILED (401 - Expired > 7 days):
+                          • dispatch(logout()) -> Resets Redux auth state
+                          • RouteGuard (RoutesWithGuard.tsx) catches !isAuthenticated
+                          • Redirects user to /login with state: { from: location }
+```
+
+1. **In-Memory Credential Security (`authSlice.ts`):**
+   - The frontend **never stores access tokens in `localStorage` or `sessionStorage`** to prevent XSS token theft.
+   - The 15-minute `accessToken`, user profile, and permission array reside purely in Redux memory (`state.auth.accessToken`).
+2. **Concurrent-Safe 401 Interception (`baseApi.ts`):**
+   - All RTK Query API calls pass through `baseQueryWithReauth`.
+   - When an access token expires, multiple parallel queries (e.g. loading client details, risk score, and portfolio holdings simultaneously) all receive `401 Unauthorized` at the same time.
+   - A module-scoped singleton promise (`refreshPromise`) acts as a **mutex synchronization lock**:
+     - The first 401 triggers the `/auth/refresh` HTTP call with `{ credentials: 'include' }` (sending the HttpOnly cookie).
+     - The remaining 401s attach to the existing `refreshPromise` rather than firing duplicate refresh requests.
+3. **Session Invalidation & Navigation Guard (`RoutesWithGuard.tsx`):**
+   - If the refresh token has expired (after 7 days), the refresh fails with 401.
+   - `baseApi.ts` catches this failure, clears in-flight promises, and executes `api.dispatch(logout())`.
+   - `authSlice` resets `isAuthenticated = false`.
+   - The React router's `RouteGuard` immediately redirects the browser to `/login`, preserving the advisor's current URL in navigation state so they return to their active screen upon re-login.
+
 #### Code References
+- **Frontend Auth & RTK Query:**
+  - `frontend/src/services/api/baseApi.ts`
+  - `frontend/src/store/slices/authSlice.ts`
+  - `frontend/src/components/generics/RoutesWithGuard.tsx`
+  - `frontend/src/modules/auth/Login.tsx`
 - **Auth Controller & Token Handlers:** `backend-nodejs/src/modules/auth/controllers/authController.ts`
 - **Auth Routes:** `backend-nodejs/src/modules/auth/routes/authRoutes.ts`
 - **JWT Utilities (Sign & Verify):** `backend-nodejs/src/common/utils/jwt.ts`
@@ -395,7 +444,49 @@ sequenceDiagram
 
 ---
 
-##### 5. Code References
+##### 5. Corresponding Frontend Flow & Evidence Inspection (`RagChatWidget.tsx`)
+
+In the frontend, the Adaptive RAG pipeline powers the **AI Advisory Copilot Widget** ([`RagChatWidget.tsx`](file:///home/rohitimandi/Desktop/Rohit/Personal/Online_Project_Uploads/wealth-tech-crm/frontend/src/components/rag-chat/RagChatWidget.tsx)):
+
+```
+[Advisor in CRM Interface]
+             │
+             ├─► Opens RagChatWidget.tsx (Global Floating AI Drawer)
+             │
+             ├─► Submits Fund / Advisory Query -> useQueryRagMutation()
+             │        │
+             │        ▼ (Backend runs 6-stage Adaptive RAG: PII Redaction -> Hybrid Search -> Quality Gate)
+             │
+             ├─► Case A: Evidence Quality Gate PASSED (>= 0.65)
+             │     ├─ Displays synthesized answer with verified factsheet citations ([Source 1])
+             │     ├─ Badged with Grounding Verification Pill (ShieldCheck icon)
+             │     └─ Clicking citation opens EvidenceDetailModal:
+             │          • Renders authentic chunk text, ISIN, fund name, and similarity score %
+             │
+             └─► Case B: Defensive Degradation / Insufficient Evidence (< 0.65)
+                   ├─ Renders safe refusal banner with AlertTriangle icon
+                   ├─ Informs advisor that factsheets lack verified metrics
+                   └─ ZERO hallucinated numbers or false ratios presented
+```
+
+1. **Global Copilot Widget (`RagChatWidget.tsx`):**
+   - Available across the entire CRM interface as a slide-out assistant.
+   - Provides one-click prompt shortcuts (`SUGGESTED_PROMPTS`) for fund comparison, expense ratios, and asset allocation audits.
+2. **Interactive Evidence Inspection (`EvidenceDetailModal`):**
+   - Whenever an answer cites supporting documentation, the citation pills (e.g. `[Source 1]`) are clickable.
+   - Clicking a source opens an in-modal drilldown displaying:
+     - The exact factsheet chunk excerpt pulled from MongoDB Atlas.
+     - Document type (`FACTSHEET` vs `SID`).
+     - Vector similarity match percentage (e.g. `87.4%`).
+3. **Multi-Turn Chat History Synchronization:**
+   - Follow-up questions maintain context across turns using the sliding window memory (`maxHistoryTurns = 3`) managed by `ragConversationTurn.ts`.
+
+---
+
+##### 6. Code References
+- **Frontend RAG Components:**
+  - `frontend/src/components/rag-chat/RagChatWidget.tsx`
+  - `frontend/src/services/api/ragApi.ts`
 - **Ingestion & Parsing:** `backend-nodejs/src/modules/portfolioreview/services/pdfDocumentParserService.ts`
 - **Chunking Engine:** `backend-nodejs/src/modules/portfolioreview/services/documentChunkingService.ts`
 - **Vector Embedding Service:** `backend-nodejs/src/common/services/geminiEmbeddingService.ts`
@@ -659,7 +750,54 @@ Every request to Gemini includes two primary components:
 
 ---
 
+##### 5. Corresponding Frontend Flow & Agent Controls (`AdvisoryTab.tsx`)
+
+In the frontend, the agent is directly embedded into the advisor's rebalancing workflow in [`AdvisoryTab.tsx`](file:///home/rohitimandi/Desktop/Rohit/Personal/Online_Project_Uploads/wealth-tech-crm/frontend/src/modules/portfolio-reviews/AdvisoryTab/AdvisoryTab.tsx):
+
+```
+[AdvisoryTab.tsx Toolbar]
+       │
+       ├─► 1. Select Mode via AgentModeDropdown.tsx (vanilla | framework | mcp)
+       │
+       ├─► 2. Click "Perform with AI" -> useRunAgentMutation()
+       │        │
+       │        ▼ (Backend executes LangGraph 5-step StateGraph)
+       │
+       ├─► 3. Result Dispatched to Redux: dispatch(setLatestAgentResult(result))
+       │        │
+       │        ▼
+       └─► 4. Handoff to ProposalDrawer.tsx (Auto-opened & Pre-populated)
+                ├─ AI allocations pre-filled into AllocationRow table
+                ├─ AI banner: "Autonomous Advisory Agent has staged allocations"
+                └─ RM edits amounts or clicks "Submit Proposal" to persist as SAVED
+```
+
+1. **Agent Strategy Configuration (`AgentModeDropdown.tsx`):**
+   - The toolbar provides an interactive dropdown allowing the advisor to pick the execution engine:
+     - `framework`: LangGraph cyclical StateGraph with state accumulator.
+     - `vanilla`: Imperative ReAct while-loop.
+     - `mcp`: Standardized Model Context Protocol JSON-RPC boundary.
+   - Persisted in local state and synchronized across advisor sessions.
+2. **Triggering Autonomous Advisory (`useRunAgentMutation`):**
+   - The advisor clicks **"Perform with AI"**.
+   - The UI disables controls and displays a loading state (`"Executing AI..."`).
+   - The backend runs through the 5 turns (Client KYC $\rightarrow$ SEBI Risk $\rightarrow$ eCAS Holdings $\rightarrow$ Fund RAG $\rightarrow$ Proposal Staging).
+3. **Seamless UI Handoff to Human Staging Gate:**
+   - The API response (`AgentRunResponseDto`) returns with `stagedDraft`.
+   - The frontend stores the output in Redux (`setLatestAgentResult(result)`) and automatically pops open the **`ProposalDrawer`**.
+   - An informational alert informs the advisor: *"Autonomous Advisory Agent has staged optimal fund allocations. Review and adjust before submitting."*
+   - Every replacement scheme, liquidation amount, and rationale formulated by the AI is pre-filled into the allocation table.
+   - The human advisor has 100% fiduciary authority to override numbers, remove schemes, or add fresh funds before clicking **"Create Recommendation Proposal"**.
+
+---
+
 #### Code References
+- **Frontend Agent Integration:**
+  - `frontend/src/modules/portfolio-reviews/AdvisoryTab/AdvisoryTab.tsx`
+  - `frontend/src/modules/portfolio-reviews/AgentModeDropdown/AgentModeDropdown.tsx`
+  - `frontend/src/modules/portfolio-reviews/ProposalDrawer/ProposalDrawer.tsx`
+  - `frontend/src/services/api/agentApi.ts`
+  - `frontend/src/store/slices/agentSlice.ts`
 - **LangGraph State Machine:** `backend-nodejs/src/modules/agent/strategy/impl/langGraphAgentStrategy.ts`
 - **Tool Registry & Gemini Schemas:** `backend-nodejs/src/modules/agent/tools/toolRegistry.ts`
 - **Agent Dispatcher Controller:** `backend-nodejs/src/modules/agent/controllers/agentController.ts`
@@ -949,7 +1087,62 @@ flowchart TD
 3. **Gate 3: SEBI-Approved Scheme Verification:**
    - Every candidate fund ID must exist and be active (`isActive: true`) in the master [`EligibleFund`](file:///home/rohitimandi/Desktop/Rohit/Personal/Online_Project_Uploads/wealth-tech-crm/backend-nodejs/src/modules/portfolioreview/models/EligibleFund.ts) collection, preventing advisors from recommending unvetted, closed, or high-risk unauthorized schemes.
 
+##### 5. Corresponding Frontend Flow & Component Architecture (`PortfolioReviews.tsx`)
+
+In the frontend, portfolio review and advisory rebalancing is organized into a cohesive, multi-step workflow across dedicated components:
+
+```
+[Target Client Selector] 
+       │
+       ├─► Tab 1: Holdings Tab (HoldingsTab.tsx)
+       │     ├─ Top Metric Cards: Invested, Current Value, Return, CAGR
+       │     └─ StandardTable: Line items with HOLD (green) vs SELL (amber) badges
+       │
+       └─► Tab 2: Advisory Tab (AdvisoryTab.tsx)
+             ├─ "Create Recommendation" (Manual) OR "Perform with AI" (AI-prefilled)
+             │        │
+             │        ▼
+             ├─ Staging Drawer: ProposalDrawer.tsx
+             │     ├─ Selects flow: REPLACE_FUNDS vs NEW_PORTFOLIO
+             │     ├─ Allocates amounts across EligibleFund dropdown
+             │     └─ Submits: Saved to MongoDB with status: 'SAVED' (Draft Proposal)
+             │
+             └─ Proposal Review & Execution: ProposalDetailDrawer.tsx
+                   ├─ Review Allocation Diff: RecommendationDiffModal.tsx
+                   ├─ Generate PDF: Triggers POST /generate-pdf (status: GENERATING)
+                   └─ Polling & Download: Polls every 2.5s until PDF_GENERATED -> S3 Download
+```
+
+1. **Holdings Review & Action Partitioning (`HoldingsTab.tsx`):**
+   - The advisor navigates to `/portfolio-reviews?clientId={id}` and selects the target client.
+   - The view renders 4 summary metric cards (Capital Invested, Market Valuation, Return ₹/%, and Portfolio CAGR).
+   - The holdings table (`StandardTable<PortfolioEntry>`) lists each scheme with units, buy/current NAVs, and an explicit action badge: **`HOLD`** (green) or **`SELL`** (amber).
+   - If no statement exists, an empty-state card offers **"Generate Sample eCAS Portfolio"** (`useCreateSampleReviewMutation`), allowing the advisor to seed a realistic eCAS session with one click.
+2. **Drafting the Proposal — Manual vs. AI (`ProposalDrawer.tsx`):**
+   - **Manual Flow:** The RM clicks **"Create Recommendation"**. The drawer opens, allowing the RM to choose `REPLACE_FUNDS` or `NEW_PORTFOLIO`, pick approved mutual funds from the `EligibleFund` dropdown, assign investment amounts, and link replaced holdings (strictly filtered to existing `SELL` entries).
+   - **AI Flow:** The RM clicks **"Perform with AI"** in `AdvisoryTab.tsx`. The autonomous agent runs in the backend, calculates optimal allocations, and automatically opens the **exact same `ProposalDrawer`** pre-filled with the AI's recommendations.
+   - **Staging Gate:** When the RM clicks submit, `useCreateRecommendationMutation` posts to `POST /portfolio-recommendations`. The backend runs the 3 SEBI compliance gates and persists the record as a **Draft Proposal (`PortfolioRecommendation` with status: `SAVED`)**.
+3. **Pre-Execution Review & Allocation Diff (`ProposalDetailDrawer.tsx` & `RecommendationDiffModal.tsx`):**
+   - All staged proposals are listed in `AdvisoryTab.tsx`.
+   - Clicking a proposal opens `ProposalDetailDrawer.tsx`.
+   - Before executing or sharing with the client, the RM clicks **"Compare Allocation Diff"**, opening `RecommendationDiffModal.tsx`. This renders a visual side-by-side comparison of:
+     - Current vs. Proposed Asset Allocation percentages (Equity vs. Debt vs. Hybrid).
+     - Weighted average expense ratio savings.
+     - Risk suitability match against the client's risk profile.
+4. **Asynchronous Report Compilation & Download:**
+   - Once satisfied, the RM clicks **"Generate Proposal Document"** (`useTriggerPdfGenerationMutation`).
+   - The backend acquires an atomic CAS lock, transitions status to `GENERATING`, and spins up the background PDF worker.
+   - The frontend polls every 2.5s (`pollingInterval: isGenerating ? 2500 : 0`).
+   - When the backend completes the PDF and transitions status to `PDF_GENERATED`, the button changes to **"Download Recommendation PDF"**, streaming the branded PDF report directly from S3.
+
 #### Code References
+- **Frontend Pages & Drawers:**
+  - `frontend/src/modules/portfolio-reviews/PortfolioReviews.tsx`
+  - `frontend/src/modules/portfolio-reviews/HoldingsTab/HoldingsTab.tsx`
+  - `frontend/src/modules/portfolio-reviews/ProposalDrawer/ProposalDrawer.tsx`
+  - `frontend/src/modules/portfolio-reviews/ProposalDetailDrawer/ProposalDetailDrawer.tsx`
+  - `frontend/src/modules/portfolio-reviews/RecommendationDiffModal/RecommendationDiffModal.tsx`
+  - `frontend/src/services/api/portfolioApi.ts`
 - **Portfolio Review Service & Compliance Logic:** `backend-nodejs/src/modules/portfolioreview/services/portfolioReviewService.ts`
 - **Portfolio Review & Entry Schema:** `backend-nodejs/src/modules/portfolioreview/models/PortfolioReview.ts`
 - **Eligible Fund Master Schema:** `backend-nodejs/src/modules/portfolioreview/models/EligibleFund.ts`
@@ -1248,6 +1441,11 @@ Incoming Request with 'Idempotency-Key: <UUID>'
 - `POST /risk-assessments/:raId/complete-assessment` (finalizes risk scores)
 - `POST /clients` (onboards new clients)
 - `POST /clients/bulk-reassign` (reassigns client portfolios in bulk)
+
+**Frontend Integration & Key Generation (`RTK Query` & Component Drawers):**
+- In mutating drawers like [`BulkReassignDrawer.tsx`](file:///home/rohitimandi/Desktop/Rohit/Personal/Online_Project_Uploads/wealth-tech-crm/frontend/src/modules/client-manager/BulkReassignDrawer.tsx) or [`ProposalDrawer.tsx`](file:///home/rohitimandi/Desktop/Rohit/Personal/Online_Project_Uploads/wealth-tech-crm/frontend/src/modules/portfolio-reviews/ProposalDrawer/ProposalDrawer.tsx), the client generates a unique UUID `Idempotency-Key` at the start of the action.
+- The key is attached to the request headers via RTK Query mutation configuration.
+- If the advisor's connection drops or the browser automatically retries, the server recognizes the key, skips re-executing reallocations or database updates, and immediately returns the cached response, preventing accidental double-assignment or duplicate recommendation records.
 
 ---
 
