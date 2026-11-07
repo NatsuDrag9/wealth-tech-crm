@@ -1122,18 +1122,21 @@ In the frontend, portfolio review and advisory rebalancing is organized into a c
    - **Manual Flow:** The RM clicks **"Create Recommendation"**. The drawer opens, allowing the RM to choose `REPLACE_FUNDS` or `NEW_PORTFOLIO`, pick approved mutual funds from the `EligibleFund` dropdown, assign investment amounts, and link replaced holdings (strictly filtered to existing `SELL` entries).
    - **AI Flow:** The RM clicks **"Perform with AI"** in `AdvisoryTab.tsx`. The autonomous agent runs in the backend, calculates optimal allocations, and automatically opens the **exact same `ProposalDrawer`** pre-filled with the AI's recommendations.
    - **Staging Gate:** When the RM clicks submit, `useCreateRecommendationMutation` posts to `POST /portfolio-recommendations`. The backend runs the 3 SEBI compliance gates and persists the record as a **Draft Proposal (`PortfolioRecommendation` with status: `SAVED`)**.
-3. **Pre-Execution Review & Allocation Diff (`ProposalDetailDrawer.tsx` & `RecommendationDiffModal.tsx`):**
-   - All staged proposals are listed in `AdvisoryTab.tsx`.
-   - Clicking a proposal opens `ProposalDetailDrawer.tsx`.
-   - Before executing or sharing with the client, the RM clicks **"Compare Allocation Diff"**, opening `RecommendationDiffModal.tsx`. This renders a visual side-by-side comparison of:
+3. **Active Proposal Presentation & Status Tracking (`AdvisoryTab.tsx`):**
+   - To eliminate visual clutter, `AdvisoryTab.tsx` focuses directly on the client's **Latest Active Proposal (`proposals[0]`)** rendered as a prominent card.
+   - **How Unapproved vs. Approved Is Tracked:** Tracked directly via `latestProposal.status`:
+     - **Status `SAVED` (Unapproved Draft):** Indicates a fresh proposal staged by the RM or AI awaiting fiduciary review. The status badge displays `Unapproved Draft (Pending RM Sign-Off)`.
+     - **Status `GENERATING`:** Displays a live spinner indicating background PDF compilation.
+     - **Status `PDF_GENERATED` (Approved & Finalized):** Displays a green `Approved • PDF Ready` badge.
+4. **Pre-Execution Review, Allocation Diff & PDF Compilation:**
+   - Directly from the Active Proposal card, the RM clicks **"Compare Allocation Diff"** (`RecommendationDiffModal.tsx`), rendering a visual side-by-side comparison of:
      - Current vs. Proposed Asset Allocation percentages (Equity vs. Debt vs. Hybrid).
      - Weighted average expense ratio savings.
      - Risk suitability match against the client's risk profile.
-4. **Asynchronous Report Compilation & Download:**
-   - Once satisfied, the RM clicks **"Generate Proposal Document"** (`useTriggerPdfGenerationMutation`).
-   - The backend acquires an atomic CAS lock, transitions status to `GENERATING`, and spins up the background PDF worker.
-   - The frontend polls every 2.5s (`pollingInterval: isGenerating ? 2500 : 0`).
-   - When the backend completes the PDF and transitions status to `PDF_GENERATED`, the button changes to **"Download Recommendation PDF"**, streaming the branded PDF report directly from S3.
+   - Once satisfied, clicking **"Review & Generate PDF"** opens [`ProposalDetailDrawer.tsx`](file:///home/rohitimandi/Desktop/Rohit/Personal/Online_Project_Uploads/wealth-tech-crm/frontend/src/modules/portfolio-reviews/ProposalDetailDrawer/ProposalDetailDrawer.tsx) where the RM clicks **"Generate Proposal Document"** (`useTriggerPdfGenerationMutation`).
+   - The backend acquires an atomic CAS lock, transitions status from `SAVED` to `GENERATING`, and spins up the background PDF worker.
+   - The frontend polls every 2.5s until `PDF_GENERATED`, activating the **"Download Recommendation PDF"** button to stream the branded report from S3.
+   *(An optional "View Previous Proposals" accordion is provided below if the advisor ever needs to reference archived historical proposals).*
 
 #### Code References
 - **Frontend Pages & Drawers:**

@@ -4,7 +4,7 @@ export type EntryAction = 'HOLD' | 'SELL';
 
 export type RecommendationFlowType = 'REPLACE_FUNDS' | 'NEW_PORTFOLIO';
 
-export type RecommendationStatus = 'SAVED' | 'PDF_GENERATED' | 'PDF_FAILED';
+export type RecommendationStatus = 'SAVED' | 'GENERATING' | 'PDF_GENERATED' | 'PDF_FAILED';
 
 export interface FlowTypeOption {
   code: RecommendationFlowType;
