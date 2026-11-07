@@ -22,6 +22,7 @@ This document captures project interview questions, authoritative answers, key c
 ## NodeJS Backend
 
 ### Table of Contents
+0. [Layered Architecture & End-to-End Request Flow (Frontend to Database)](#0-layered-architecture--end-to-end-request-flow-frontend-to-database)
 1. [Authentication & JWT Lifecycle (First Login, Bearer Token, HttpOnly Refresh Cookie)](#1-authentication--jwt-lifecycle-first-login-bearer-token-httponly-refresh-cookie)
 2. [Adaptive RAG Pipeline Architecture & End-to-End Pipeline Flow (Ingestion, Hybrid Search & Quality Gates)](#2-adaptive-rag-pipeline-architecture--end-to-end-pipeline-flow-ingestion-hybrid-search--quality-gates)
 3. [Agentic AI Architecture, LangGraph State Management & DB Execution Boundaries](#3-agentic-ai-architecture-langgraph-state-management--db-execution-boundaries)
@@ -43,10 +44,52 @@ This document captures project interview questions, authoritative answers, key c
      - [9.2.1 LangGraph StateGraph Orchestration & DB Staging](#921-langgraph-stategraph-orchestration--db-staging)
      - [9.2.2 The 5 Core Advisory Tools & Schema Validation](#922-the-5-core-advisory-tools--schema-validation)
    - [9.3 Core Backend](#93-core-backend)
+     - [9.3.0 Layered Architecture & Request Processing Pipeline](#930-layered-architecture--request-processing-pipeline)
      - [9.3.1 Authentication & JWT Lifecycle](#931-authentication--jwt-lifecycle)
      - [9.3.2 Fine-Grained RBAC Middleware](#932-fine-grained-rbac-middleware)
      - [9.3.3 MongoDB Schema Design & Indexing Strategies](#933-mongodb-schema-design--indexing-strategies)
      - [9.3.4 eCAS S3 Upload Pipeline & SEBI Advisory Gates](#934-ecas-s3-upload-pipeline--sebi-advisory-gates)
+
+---
+
+### 0. Layered Architecture & End-to-End Request Flow (Frontend to Database)
+
+#### Question
+> **Describe the end-to-end request processing flow of your Node.js backend starting from the frontend. How does the application implement layered architecture (Controller, Service, Repository), how do middlewares enforce security and idempotency, and how are errors and responses handled?**
+
+#### Comprehensive Answer
+
+##### 1. Layered Architecture Overview
+The Node.js backend adheres strictly to **Separation of Concerns (SoC)** by decoupling HTTP presentation, business logic, data persistence, and cross-cutting concerns:
+- **Middleware Pipeline (`src/common/middleware/`):** Intercepts requests for logging (Pino), Prometheus metrics, CORS, body parsing, JWT authentication, permission verification (RBAC), transport idempotency, wire format serialization, and centralized error handling.
+- **Controller Layer (`src/modules/*/controllers/`):** Handles HTTP-specific duties—parsing headers, path params, query strings, and body payloads; invoking validators; delegating to domain services; and formatting HTTP status codes. Controllers are wrapped in `asyncHandler` to safely catch unhandled rejections.
+- **Service Layer (`src/modules/*/services/`):** Contains pure, reusable business logic, validation rules (e.g. unique PAN/email checks, investor risk compliance gates), entity mapping, and workflow orchestration. It remains independent of Express HTTP primitives (`req`, `res`).
+- **Repository / Data Access Layer (`src/modules/*/models/`):** Uses Mongoose schemas as repositories to interact with MongoDB. Defines strongly typed schema constraints, compound/sparse indexes, virtual fields, and atomic operators (`findOneAndUpdate`, `$set`, `$push`).
+
+##### 2. Step-by-Step Request Flow & Lifecycle
+
+The request flow across the application layers is:
+
+1. **The frontend sends an API request** carrying credentials (Bearer JWT), an optional idempotency key, and request data.
+2. **The router matches the request** to the appropriate module route and controller.
+3. **Authentication middleware verifies the user's JWT**, and authorization middleware checks the required permissions for the action.
+4. **Idempotency middleware prevents duplicate processing** of supported requests by checking for existing or in-flight operations.
+5. **The controller validates the request** and passes the input data to the service layer.
+6. **The service layer executes the business logic** (validation rules, integrity checks, and calculations) and calls the repository.
+7. **The repository interacts with MongoDB** using Mongoose models to execute the query or write operation and returns the result.
+8. **The controller sends the API response** back to the client. Any errors thrown during processing are passed to centralized error-handling middleware.
+
+This separation keeps routing, business logic, and database operations independent and easier to maintain.
+
+##### 3. Architectural Defense & Senior Trade-offs
+- **Why Separate Controller and Service?**
+  - Keeps HTTP routing, status codes, and request parsing completely isolated from business rules. The service functions can be invoked by HTTP controllers, background workers, LangGraph AI agent tools (`clientTool.ts`), or CLI seeders without simulating mock HTTP requests.
+- **Why Mongoose as Repository instead of custom Abstract Repository classes?**
+  - Mongoose models already implement the Data Mapper / Active Record pattern with built-in schema validation, middleware hooks, and query builders. Writing custom wrappers (`class ClientRepository`) for basic CRUD adds boilerplate indirection without tangible benefit in a TypeScript MongoDB architecture.
+- **Why Global `errorHandler` and `asyncHandler` vs try-catch in every controller?**
+  - Eliminates redundant try-catch boilerplate in every controller method.
+  - Ensures zero unhandled promise rejections crash the Node.js event loop.
+  - Guarantees 100% consistent error response schemas across all endpoints.
 
 ---
 
@@ -121,6 +164,20 @@ sequenceDiagram
 2. **Signature Verification:** `verifyToken(refreshToken)` checks cryptographic integrity. If expired or forged, throws `AppError('Refresh token is required', 401)`.
 3. **Database Account Verification:** Confirms the user account still exists in MongoDB and has not been deleted or suspended.
 4. **Issue New Access Token:** Emits a fresh 15-minute `accessToken`, returning it in the response body.
+
+##### 3.1 Token Expiration Scenarios: Access Token vs. Refresh Token (The 401 Behavior)
+From the backend API's perspective, both expired access tokens and expired refresh tokens throw a `TokenExpiredError`, which our centralized `errorHandler.ts` converts into an **`HTTP 401 Unauthorized`**. 
+
+However, from the frontend application and user experience perspective, the handling is completely different:
+
+1. **When ONLY the Access Token expires (every 15 min):**
+   - **The backend returns a 401.**
+   - **The frontend silently catches it behind the scenes via `baseQueryWithReauth`.**
+   - **It requests a fresh access token using the HttpOnly cookie and retries the original request.**
+   - **The user experiences zero interruption or logout.**
+2. **When the Refresh Token expires (after 7 days):**
+   - **The backend's `/auth/refresh` endpoint returns a 401.**
+   - **The frontend fails to refresh, triggers `dispatch(logout())`, and redirects the user to `/login` with a session expired message.**
 
 ##### 4. Logout Session Termination (`POST /auth/logout`)
 - The server clears the cookie via `res.clearCookie('refreshToken', { httpOnly: true, sameSite: 'strict' })`, permanently terminating the session in the client's browser.
@@ -1177,7 +1234,11 @@ Incoming Request with 'Idempotency-Key: <UUID>'
 
 **Why This Matters in Practice:**
 1. **Database Shielding:** When thousands of clients retry during a network blip (a "retry storm"), Level 1 intercepts them at the edge, shielding our database from overload.
-2. **Automatic 24-Hour Cleanup:** Stored in MongoDB collection `idempotencykeys` with a TTL index (`expireAfterSeconds: 86400`) so records auto-delete after 24 hours without manual cron maintenance.
+2. **How Cached Data Is Sent Back (Direct In-Memory Replay):**
+   - The initial successful response is captured by intercepting `res.json` and saved directly into the `responseBody` and `statusCode` fields of the `IdempotencyKey` MongoDB document.
+   - When a duplicate request arrives with the same key, `idempotencyMiddleware` finds `status === 'RESOLVED'`, attaches headers `X-Cache-Lookup: HIT` and `X-Idempotency-Key`, and immediately replays `res.status(existing.statusCode).json(existing.responseBody)`.
+   - The controller, domain business logic, and secondary database queries are completely skipped, serving the identical response in ~1ms.
+3. **Automatic 24-Hour Cleanup:** Stored in MongoDB collection `idempotencykeys` with a TTL index (`expireAfterSeconds: 86400`) so records auto-delete after 24 hours without manual cron maintenance.
 
 **Key Endpoints Protected:**
 - `POST /portfolio-recommendations` (creates portfolio proposals)
@@ -2056,6 +2117,49 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 ---
 
 #### 9.3 Core Backend
+
+##### 9.3.0 Layered Architecture & Request Processing Pipeline
+
+*Code References:*
+- **App Bootstrap & Global Middlewares:** `backend-nodejs/src/app.ts`
+- **Route Definitions & Middleware Chains:** `backend-nodejs/src/modules/customer/routes/clientRoutes.ts`
+- **Auth & RBAC Middleware:** `backend-nodejs/src/common/middleware/authMiddleware.ts`
+- **Idempotency Guard Middleware:** `backend-nodejs/src/common/middleware/idempotencyMiddleware.ts`
+- **Wire Format Snake Case Transformer:** `backend-nodejs/src/common/middleware/snakeCaseResponse.ts`
+- **Async Route Wrapper:** `backend-nodejs/src/common/middleware/asyncHandler.ts`
+- **Centralized Error Handler:** `backend-nodejs/src/common/utils/errorHandler.ts`
+- **Controller Implementation:** `backend-nodejs/src/modules/customer/controllers/clientController.ts`
+- **Domain Service Implementation:** `backend-nodejs/src/modules/customer/services/clientService.ts`
+- **Repository Models:** `backend-nodejs/src/modules/customer/models/Client.ts`, `backend-nodejs/src/modules/customer/models/ClientProfile.ts`
+
+###### 1. What was built?
+1. **Controller-Service-Repository Triad:**
+   - **Controller (`clientController.ts`):** Validates HTTP payload syntax, maps authenticated session context (`req.user`), delegates to domain services, and returns HTTP status codes.
+   - **Service (`clientService.ts`):** Enforces core domain integrity rules (PAN/email/phone uniqueness checks, auto-assignment fallbacks, multi-entity transactions) independent of Express HTTP contexts.
+   - **Repository Layer (Mongoose Models):** Provides schema validation, typed documents, indexing, and atomic MongoDB operations (`Client.create`, `ClientProfile.create`, `findOneAndUpdate`).
+2. **Deterministic Middleware Pipeline:**
+   - Global pipeline mounts structured Pino logging, Prometheus latency counters, CORS, body parsers, and wire transformers.
+   - Route-level pipeline sequences `authenticate` $\rightarrow$ `requirePermission(...)` $\rightarrow$ `idempotencyMiddleware()` $\rightarrow$ Controller.
+3. **Fail-Safe Centralized Error Pipeline:**
+   - Async controllers wrapped via `asyncHandler(fn)` (`Promise.resolve(fn()).catch(next)`).
+   - Global `errorHandler` catches operational `AppError` instances, Mongoose schema errors, Mongo duplicate keys (`11000`), and JWT errors, converting them into uniform JSON error envelopes (`{ status: 'fail', message }`).
+
+###### 2. Why this? (Choices & Trade-offs)
+- **Why Layered Architecture over "Fat Controllers"?**
+  - *Testability & Reusability:* Domain services can be called interchangeably from HTTP routes, LangGraph AI agent tools (`clientTool.ts`), background async workers, and CLI seeders without forging mock HTTP `req`/`res` objects.
+  - *Separation of Concerns:* Database query logic and validation rules never bleed into HTTP request-parsing layers.
+- **Why Active Record / Mongoose Models as Repositories?**
+  - Mongoose already provides schema definitions, casting, validation hooks, and atomic operator abstractions. Adding another layer of repository class boilerplate around basic CRUD operations adds unnecessary indirection.
+
+###### 3. How was it checked?
+- Verified with end-to-end integration and unit tests (`clientService.test.ts`, `authMiddleware.test.ts`, `authController.test.ts`):
+  - Request passing valid Bearer JWT and `client:create` permission successfully creates `Client` and `ClientProfile`.
+  - Request with missing/invalid JWT gets rejected at `authenticate` with HTTP 401.
+  - Request with valid JWT but insufficient permission gets rejected at `requirePermission` with HTTP 403.
+  - Duplicate request with matching `Idempotency-Key` replays cached response in ~1ms without re-invoking service logic.
+  - Business errors (e.g. duplicate PAN) thrown as `AppError(..., 409)` bubble cleanly through `asyncHandler` to `errorHandler` returning HTTP 409.
+
+---
 
 ##### 9.3.1 Authentication & JWT Lifecycle
 

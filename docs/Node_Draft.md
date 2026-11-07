@@ -16,6 +16,25 @@
 
 ## Architecture
 
+### Layered Architecture & Request Processing Pipeline
+
+The Node.js application follows a layered architecture with Controller, Service, and Repository layers.
+
+We also use middleware for authentication, authorization, idempotency checks, and centralized error handling.
+
+The request flow is:
+
+1. **The frontend sends an API request** carrying credentials (Bearer JWT), an optional idempotency key, and request data.
+2. **The router matches the request** to the appropriate module route and controller.
+3. **Authentication middleware verifies the user's JWT**, and authorization middleware checks the required permissions for the action.
+4. **Idempotency middleware prevents duplicate processing** of supported requests by checking for existing or in-flight operations.
+5. **The controller validates the request** and passes the input data to the service layer.
+6. **The service layer executes the business logic** (validation rules, integrity checks, and calculations) and calls the repository.
+7. **The repository interacts with MongoDB** using Mongoose models to execute the query or write operation and returns the result.
+8. **The controller sends the API response** back to the client. Any errors thrown during processing are passed to centralized error-handling middleware.
+
+This separation keeps routing, business logic, and database operations independent and easier to maintain.
+
 ### Client
 
 In wealth management, the client lifecycle revolves around compliance (KYC) and relationship ownership (RM):
@@ -776,6 +795,7 @@ Incoming Request with 'Idempotency-Key: <UUID>'
 ```
 
 * **Protected Endpoints:** `POST /portfolio-recommendations`, `POST /portfolio-reviews/ecas/upload`, `POST /portfolio-recommendations/:id/generate-pdf`, `POST /risk-assessments/start-assessment`, `POST /risk-assessments/:raId/complete-assessment`, `POST /clients`, `POST /clients/bulk-reassign`.
+* **How Cached Data Is Sent Back:** When a duplicate key with status `'RESOLVED'` is detected, the middleware immediately returns `res.status(existing.statusCode).json(existing.responseBody)` with headers `X-Cache-Lookup: HIT` and `X-Idempotency-Key`, skipping controller execution and database queries entirely.
 * **Automatic Eviction:** Cleaned up automatically after 24 hours via MongoDB TTL index (`expireAfterSeconds: 86400`).
 
 ---
