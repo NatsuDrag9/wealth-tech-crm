@@ -33,22 +33,22 @@ This document captures project interview questions, authoritative answers, key c
 8. [Risk Assessment End-to-End Flow & State Machine (IN_PROGRESS to COMPLETED)](#8-risk-assessment-end-to-end-flow--state-machine-in_progress-to-completed)
 9. [Concurrency & Atomic Operations (Race Conditions & High-Throughput Safety)](#9-concurrency--atomic-operations-race-conditions--high-throughput-safety)
 10. [Architectural and Implementation Defense](#10-architectural-and-implementation-defense)
-   - [9.1 RAG Deepdive (Stages 1 to 6)](#91-rag-deepdive-stages-1-to-6)
+   - [10.1 RAG Deepdive (Stages 1 to 6)](#101-rag-deepdive-stages-1-to-6)
      - [Stage 1: Document Ingestion & Boundary-Aware Chunking](#stage-1-document-ingestion--boundary-aware-chunking)
      - [Stage 2: Dense Embeddings & Idempotent Vector Storage](#stage-2-dense-embeddings--idempotent-vector-storage)
      - [Stage 3: Hybrid Retrieval & Candidate Filtering](#stage-3-hybrid-retrieval--candidate-filtering)
      - [Stage 4: Query Refinement Loop & Defensive Degradation](#stage-4-query-refinement-loop--defensive-degradation)
      - [Stage 5: Bidirectional PII Sanitization Gateway](#stage-5-bidirectional-pii-sanitization-gateway)
      - [Stage 6: Resilient Model Cascading & Circuit Breaking](#stage-6-resilient-model-cascading--circuit-breaking)
-   - [9.2 Agentic AI Architecture & Tooling Framework](#92-agentic-ai-architecture--tooling-framework)
-     - [9.2.1 LangGraph StateGraph Orchestration & DB Staging](#921-langgraph-stategraph-orchestration--db-staging)
-     - [9.2.2 The 5 Core Advisory Tools & Schema Validation](#922-the-5-core-advisory-tools--schema-validation)
-   - [9.3 Core Backend](#93-core-backend)
-     - [9.3.0 Layered Architecture & Request Processing Pipeline](#930-layered-architecture--request-processing-pipeline)
-     - [9.3.1 Authentication & JWT Lifecycle](#931-authentication--jwt-lifecycle)
-     - [9.3.2 Fine-Grained RBAC Middleware](#932-fine-grained-rbac-middleware)
-     - [9.3.3 MongoDB Schema Design & Indexing Strategies](#933-mongodb-schema-design--indexing-strategies)
-     - [9.3.4 eCAS S3 Upload Pipeline & SEBI Advisory Gates](#934-ecas-s3-upload-pipeline--sebi-advisory-gates)
+   - [10.2 Agentic AI Architecture & Tooling Framework](#102-agentic-ai-architecture--tooling-framework)
+     - [10.2.1 LangGraph StateGraph Orchestration & DB Staging](#1021-langgraph-stategraph-orchestration--db-staging)
+     - [10.2.2 The 5 Core Advisory Tools & Schema Validation](#1022-the-5-core-advisory-tools--schema-validation)
+   - [10.3 Core Backend](#103-core-backend)
+     - [10.3.0 Layered Architecture & Request Processing Pipeline](#1030-layered-architecture--request-processing-pipeline)
+     - [10.3.1 Authentication & JWT Lifecycle](#1031-authentication--jwt-lifecycle)
+     - [10.3.2 Fine-Grained RBAC Middleware](#1032-fine-grained-rbac-middleware)
+     - [10.3.3 MongoDB Schema Design & Indexing Strategies](#1033-mongodb-schema-design--indexing-strategies)
+     - [10.3.4 eCAS S3 Upload Pipeline & SEBI Advisory Gates](#1034-ecas-s3-upload-pipeline--sebi-advisory-gates)
 
 ---
 
@@ -256,6 +256,15 @@ Our Node.js backend implements an **Adaptive RAG architecture** (incorporating C
 4. **Dynamically rewrites queries** using canonical regulatory vocabulary if evidence is weak, re-retrieving with score-drift protection.
 5. **Safely refuses to answer (Defensive Degradation)** without calling the LLM if evidence remains insufficient, completely eliminating hallucination liability.
 
+##### Critical Architectural Scope: RAG Fund Intelligence vs. Client CRM Data
+A fundamental architectural principle in our CRM is the strict boundary between **unstructured public regulatory intelligence** and **private client records**:
+- **The RAG Chatbot ONLY queries mutual fund documents:** It searches exclusively across the `fund_document_embeddings` collection in MongoDB (factsheets, Scheme Information Documents [SIDs], Total Expense Ratio [TER] tables, and SEBI Riskometers).
+- **The RAG Chatbot NEVER retrieves client information:** It does not query or expose client portfolio balances, transaction histories, or KYC records.
+- **What happens if an RM asks about a client's portfolio in the chatbot?**
+  If an advisor asks *"What is Rahul Sharma's portfolio summary?"* or *"What are this client's holdings?"*, the search engine finds zero matching factsheet chunks. The similarity score falls far below the 0.65 Quality Gate threshold, triggering **Defensive Degradation**—the LLM is completely bypassed, and the chatbot safely replies:
+  > *"Based on official mutual fund regulatory disclosures, no verified document chunks met the required quality relevance threshold (0.65) to answer your query reliably. Please refine your search or specify a particular fund scheme."*
+- **Why this boundary matters:** Client portfolios are private, structured transactional records. Querying them via an unstructured vector search engine risks cross-client data leakage, wastes embedding tokens, and creates hallucination liabilities on sensitive financial balances. Direct CRM dashboard queries handle client data deterministically.
+
 ---
 
 ##### 2. Complete End-to-End Adaptive RAG Pipeline Architecture
@@ -270,7 +279,10 @@ flowchart TD
     end
 
     subgraph Query ["Phase 2: Adaptive Query & Synthesis Pipeline (Online / Synchronous)"]
-        USER["Advisor / Copilot Query"] --> PII_FWD["piiProtectionGateway.tokenize()<br/>Forward Pass: Redacts PAN, Aadhaar, Name<br/>Saves in Ephemeral Memory Vault"]
+        USER["Advisor / Copilot Query<br/>{ query, conversationId, clientId }"] --> HIST_FETCH["Step 0: Session & History Resolution<br/>RagConversationTurn.find({ conversationId })<br/>Extracts Sliding Window (Last 3 Turns)"]
+        MONGO_TURNS[("MongoDB Atlas<br/>rag_conversation_turns")] -. "Read prior turns" .-> HIST_FETCH
+
+        HIST_FETCH --> PII_FWD["piiProtectionGateway.tokenize()<br/>Forward Pass: Redacts PAN, Aadhaar, Name<br/>Saves in Ephemeral Memory Vault"]
         PII_FWD --> CAND["resolveCandidateIsins()<br/>SEBI Suitability Pre-Filtering"]
         CAND --> HYBRID["ragRetrievalService.retrieveEvidence()<br/>70% Dense Vector + 30% Lexical Text Index"]
         MONGO_WRITE -.-> HYBRID
@@ -278,7 +290,8 @@ flowchart TD
         HYBRID --> GATE{"Evidence Quality Gate<br/>maxSemanticScore >= 0.65?"}
 
         %% Quality Gate Passed Path
-        GATE -- "YES (Passed >= 0.65)" --> ASSEMBLE["assembleGroundedPrompt()<br/>Prompt Generated HERE!<br/>Stitches Query + Chunks [Source 1..N] + History"]
+        GATE -- "YES (Passed >= 0.65)" --> ASSEMBLE["assembleGroundedPrompt()<br/>Prompt Generated HERE!<br/>Stitches Query + Chunks [Source 1..N] + History Window"]
+        HIST_FETCH -. "Injects prior turns" .-> ASSEMBLE
 
         %% Quality Gate Failed Path (Adaptive Feedback Loop)
         GATE -- "NO (Failed < 0.65)" --> REFINE["ragQueryRefinerService.refineQuery()<br/>Canonical Regulatory Query Expansion"]
@@ -291,8 +304,10 @@ flowchart TD
         ASSEMBLE --> SYNTH["geminiGenerationService<br/>Model Cascading:<br/>2.0 Flash -> 3.5 Flash -> Flash Latest"]
 
         SYNTH --> PII_BWD["piiProtectionGateway.rehydrate()<br/>Backward Pass: Restores Client Identity"]
-        PII_BWD --> CITE["Format Source Citations &<br/>Persist Multi-Turn Conversation"]
-        DEFENSE --> CITE
+        PII_BWD --> PERSIST["persistTurn()<br/>RagConversationTurn.create()<br/>Appends Turn with nextTurnIndex"]
+        DEFENSE --> PERSIST
+        PERSIST -. "Writes new turn" .-> MONGO_TURNS
+        PERSIST --> CITE["Format Source Citations"]
         CITE --> RESP(["Final Grounded Advisory Response"])
     end
 ```
@@ -301,7 +316,7 @@ flowchart TD
 > **When Exactly is the Prompt Generated?**  
 > Notice in the flowchart above that `assembleGroundedPrompt()` runs **strictly after** the Evidence Quality Gate is satisfied—**never** immediately after the first `retrieveEvidence()`.  
 > - **If the initial search fails the gate (< 0.65):** The query is first refined and re-retrieved. If the evidence *still* fails after the retry, **no prompt is ever assembled**, and the LLM is completely bypassed (Defensive Degradation). This eliminates wasted CPU string concatenation and guarantees zero hallucination risk.  
-> - **Only when evidence passes (>= 0.65):** The prompt is generated by assembling the PII-sanitized query, the surviving verified factsheet chunks (tagged `[Source 1]`, `[Source 2]`), and recent conversation history turns.
+> - **Only when evidence passes (>= 0.65):** The prompt is generated by assembling the PII-sanitized query, the surviving verified factsheet chunks (tagged `[Source 1]`, `[Source 2]`), and the recent conversation history turns (retrieved in Step 0).
 
 ---
 
@@ -312,13 +327,18 @@ sequenceDiagram
     autonumber
     actor Advisor as Relationship Manager / Advisor
     participant API as ragSynthesisService.ts
+    participant TURNS_DB as MongoDB (rag_conversation_turns)
     participant PII as piiProtectionGateway.ts
     participant Retrieval as ragRetrievalService.ts
-    participant DB as MongoDB Atlas (fund_document_embeddings)
+    participant DB as MongoDB (fund_document_embeddings)
     participant Refiner as ragQueryRefinerService.ts
     participant LLM as geminiGenerationService.ts
 
-    Advisor->>API: POST /api/v1/portfolio-review/rag/query { query, clientId }
+    Advisor->>API: POST /api/v1/portfolio-review/rag/query { query, conversationId, clientId }
+    Note over API: Step 0: Session & History Resolution
+    API->>TURNS_DB: RagConversationTurn.find({ conversationId }).sort({ turnIndex: 1 })
+    TURNS_DB-->>API: Returns prior turns (slices last 3 turns into historyWindow)
+
     API->>PII: tokenize(query, clientContext)
     Note over PII: Replaces PAN/Name with {{CLIENT_PAN_1}} in memory vault
     PII-->>API: Returns sanitizedQuery & tokenVault
@@ -340,18 +360,22 @@ sequenceDiagram
     end
 
     alt Evidence is Sufficient (Passed Quality Gate)
-        Note over API: assembleGroundedPrompt(sanitizedQuery, evidenceChunks, historyWindow)<br/>Prompt is generated HERE (strictly after Quality Gate passes)!
+        Note over API: assembleGroundedPrompt(sanitizedQuery, evidenceChunks, historyWindow)<br/>Prompt generated HERE with prior turns injected!
         API->>LLM: generateGroundedResponse(systemInstruction, groundedPrompt)
         Note over LLM: Model Cascade: 2.0 Flash -> 3.5 Flash (with fallback on 429)
         LLM-->>API: Returns synthesized answer with [Source 1] citations
+        API->>PII: tokenVault.rehydrate(synthesizedAnswer)
+        Note over PII: Swaps {{CLIENT_PAN_1}} back to authentic client data
+        PII-->>API: Returns rehydratedAnswer
     else Evidence Remains Insufficient After Retry
         Note over API: Defensive Degradation: Prompt is NEVER built.<br/>Skips LLM completely to prevent hallucination.
         API-->>API: Formats honest safe refusal message
     end
 
-    API->>PII: tokenVault.rehydrate(synthesizedAnswer)
-    Note over PII: Swaps {{CLIENT_PAN_1}} back to authentic client data
-    PII-->>API: Returns rehydratedAnswer
+    Note over API: Step 9: Persist Multi-Turn Dialogue
+    API->>TURNS_DB: RagConversationTurn.create({ conversationId, turnIndex, userQuery, answer, isGrounded })
+    TURNS_DB-->>API: Turn saved in rag_conversation_turns
+
     API-->>Advisor: HTTP 200 { answer, citations, ragSimilarityScore, isGrounded }
 ```
 
@@ -360,7 +384,7 @@ sequenceDiagram
 ##### 4. The 7 Architectural Building Blocks of the Adaptive RAG Flow
 
 ###### A. Document Ingestion & Boundary-Aware Chunking (`documentChunkingService.ts`)
-- **PDF Extraction:** Reads native PDF object streams page-by-page directly from memory buffers (`BT ... ET` text blocks) without writing temporary files to disk.
+- **PDF Extraction:** Reads native PDF object streams page-by-page directly from memory buffers (`BT ... ET` text blocks) without writing temporary files to disk, converting the stream into clean text per page.
 - **Hierarchical Boundary Chunking:** Uses a 3-tier fallback engine:
   1. *Tier 1 (Page Fast-Path):* Preserves pages $\le 1200$ characters as single whole chunks.
   2. *Tier 2 (Paragraph Aggregation):* Splits by double line breaks (`\n\s*\n`) and accumulates paragraphs up to the **1200 character target window** (~250 words), keeping metric tables and comma-separated holdings together.
@@ -499,7 +523,7 @@ In the frontend, the Adaptive RAG pipeline powers the **AI Advisory Copilot Widg
 - **End-to-End Synthesis Orchestrator:** `backend-nodejs/src/modules/portfolioreview/services/ragSynthesisService.ts`
 
 > [!TIP]
-> For the deep-dive architectural defense of each of these 6 stages using the **6 W's Framework** (including Vitest unit test specifications, Prometheus metrics, and realistic failure edge cases), see **[9.1 RAG Deepdive (Stages 1 to 6)](#91-rag-deepdive-stages-1-to-6)**.
+> For the deep-dive architectural defense of each of these 6 stages using the **6 W's Framework** (including Vitest unit test specifications, Prometheus metrics, and realistic failure edge cases), see **[10.1 RAG Deepdive (Stages 1 to 6)](#101-rag-deepdive-stages-1-to-6)**.
 
 ---
 
@@ -551,6 +575,13 @@ sequenceDiagram
     Note over Node: Packages result into a ToolMessage (role: "function")
     Node->>LLM: Re-sends cumulative transcript with new tool result in next turn
 ```
+
+##### 2.1 Scope & Role of the AI Agent: Recommendation Rebalancing vs. General Q&A
+A common interview point of confusion is assuming the AI Agent is a conversational chatbot where an RM can ask general questions like: *"What's the portfolio summary of this client?"*.
+
+In our architecture:
+- **The AI Agent is a Task-Oriented Autonomous Coordinator, NOT a conversational Q&A bot:** It is engineered specifically to execute the **Portfolio Recommendation Rebalancing Flows (`REPLACE_FUNDS` and `NEW_PORTFOLIO`)**.
+- **It does NOT answer general questions about client portfolios:** The agent is not designed to chat about a client's general balances or ad-hoc account queries.
 
 ##### 3.1 LangGraph State Machine & Tool Registry Architecture
 
@@ -619,6 +650,27 @@ flowchart TD
 >   2. *Infinite Loop & Budget Cap:* If `state.stepCount >= MAX_STEPS (8)` $\longrightarrow$ returns `'end'`.
 >   3. *SEBI Compliance Halt (Missing Risk Profile):* If `getRiskProfile` executed and `state.assessed === false`, `shouldContinue()` halts execution and returns `'end'` (status: `BLOCKED_MISSING_RISK_PROFILE`), ensuring no financial advice is generated for an unassessed client.
 >   4. *Tool Call Pending:* If `state.currentToolCall` exists $\longrightarrow$ returns `'tools'`.
+
+##### 3.2 Core StateGraph Node Functionality: agentReasoningNode vs. toolExecutionNode
+
+In our cyclical LangGraph architecture, the workflow cleanly separates cognitive planning from deterministic execution between two specialized nodes:
+
+1. **`agentReasoningNode` (Cognitive Planning & Decision-Making):**
+   - **Role:** Acts as the cognitive reasoning engine ("the brain") of the agent.
+   - **Functionality:**
+     - Prepares the cumulative conversation transcript (`HumanMessage`, `AIMessage`, `ToolMessage`) and invokes Google Gemini 2.0 Flash (`POST :generateContent`) along with the full tool schema menu (`tools: [{ functionDeclarations }]`).
+     - Evaluates the LLM's response: if the model plans a tool call, it validates the proposed arguments and packages them into `state.currentToolCall` (e.g., `{ name: 'getClientDetails', args: { clientId } }`).
+     - If all advisory steps are completed or RM feedback is fully satisfied, it flags `state.isFinished = true` to allow clean termination.
+     - **Security Isolation:** It has **zero database socket or network access to MongoDB**; it only decides *what* needs to be executed next based on the current state.
+
+2. **`toolExecutionNode` (Deterministic Sandbox Dispatcher & State Mutation):**
+   - **Role:** Acts as the execution runtime ("the hands") of the agent.
+   - **Functionality:**
+     - Consumes the pending `state.currentToolCall` and safely executes the registered domain tool via `toolRegistry.executeTool(name, args, context)`.
+     - Interacts with backend domain services to run actual database queries (e.g., fetching KYC from `Client`, checking risk suitability from `RiskAssessment`, or querying eCAS line items from `PortfolioReview`).
+     - Increments `state.stepCount`, tracks execution duration (`durationMs`), and increments Prometheus metrics (`agent_tool_calls_total`).
+     - Encapsulates the JSON output into a `ToolMessage` (role: `"function"`), applies domain state patches (`scoreCategory`, `totalInvestable`, `candidateFunds`, `recommendationDraft`), and resets `currentToolCall = undefined`.
+     - Automatically loops back to `agentReasoningNode` so the LLM can inspect the tool observation in the next reasoning cycle.
 
 ##### 3. Complete Step-by-Step Execution Flow (Turns 1 through 6)
 
@@ -1464,7 +1516,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-#### 9.1 RAG Deepdive (Stages 1 to 6)
+#### 10.1 RAG Deepdive (Stages 1 to 6)
 
 > [!NOTE]
 > **Architectural Pattern: Adaptive RAG**  
@@ -1479,7 +1531,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ###### 1. What was built?
 1. **In-Memory Buffer Extraction (`pdfDocumentParserService`):**
-   Extracts text page-by-page directly from memory buffers by parsing native PDF object streams (`BT ... ET` text blocks and parenthesized text literals `(...)`).
+   Extracts text page-by-page directly from memory buffers by parsing native PDF object streams (`BT ... ET` text blocks and parenthesized text literals `(...)`) without temporary files, converting the raw stream into clean text per page.
 2. **Boundary-Aware Hierarchical Chunking Engine (`documentChunkingService`):**
    Executes a 3-tier hierarchical fallback directly in Node.js CPU memory instead of arbitrary slicing or naive sentence splitting:
    - **Tier 1 (Page-Level Fast Path):** If an entire page contains $\le 1200$ characters, it bypasses sub-chunking completely and is preserved as a single, contiguous chunk with its original page structure intact.
@@ -1490,6 +1542,16 @@ This section uses the **6 W's of Backend Engineering** across each component of 
    Every chunk is enriched with a serialized JSON metadata string containing `isin`, `schemeName`, `sourceFile`, `pageNumber`, and `chunkIndex`.
 
 ###### 2. Why this? (Choices & Trade-offs)
+- **Why 1200 Characters (~250 Words) as the Target Chunk Size? (The "Goldilocks Zone"):**
+  - *Simple Definition:* In plain English, "Goldilocks Zone" means *not too big, not too small — just right*.
+  - *Natural Size of Mutual Fund Factsheet Sections:* In Indian mutual fund factsheets (HDFC, SBI, ICICI, etc.), key disclosure blocks (e.g., *Exit Load conditions*, *Total Expense Ratio [TER] breakdowns*, *Top 10 Holdings tables*, or *Investment Objectives*) naturally span **150 to 250 words**. A 1200-character window ensures an entire table, its numbers, and its footnotes fit together into a single, complete unit.
+  - *Why Not Bigger? (Avoids Semantic Dilution / Full Page > 2,500 chars):* If an entire 3,500-character page is embedded into a single vector, all topics (manager commentary, returns, fees) get blended together. When an advisor searches for *"exit load before 365 days"*, the search engine misses it because those two lines get drowned out by 750 words of unrelated commentary.
+  - *Why Not Smaller? (Avoids Context Fragmentation / Sentences < 500 chars):* If chunks are cut into tiny fragments, numbers lose their context. A chunk saying only `"TER: 0.72%"` loses the fund name, share class (*Direct vs. Regular*), and date, misleading the LLM.
+  - *LLM Prompt Token Budget & Retrieval Packing:* With 1200 characters (~250–300 tokens), retrieving the Top 5 most relevant chunks totals only $\sim 1,500$ tokens. This responds quickly ($< 1\text{s}$), minimizes API cost, and prevents the LLM from suffering "lost-in-the-middle" attention degradation.
+  - *Industry Standard Verification & Backup:*
+    - In LLM token math, $1\text{ token} \approx 4\text{ characters} \approx 0.75\text{ words}$. Therefore, $1,200\text{ characters} \approx 250\text{ words} \approx 300\text{ tokens}$.
+    - Standard financial benchmarks like **FinanceBench** (Patronus AI / arXiv), which evaluate RAG accuracy on SEC filings and factsheets, standardize on **256 tokens (~200–250 words)** for metric and fee retrieval because it provides the highest precision for specific numeric queries.
+    - Our **200-character overlap window** represents **~17% of the chunk size**, which directly verifies and aligns with enterprise RAG recommendations (Azure AI, NVIDIA) specifying a **10% to 25% overlap** to preserve boundary context across chunks.
 - **Why in our Financial Context:**
   Mutual fund factsheets and Scheme Information Documents (SIDs) are dense with financial tables, benchmark returns, and fee metrics (e.g., `Direct Plan TER: 0.72%`, `1Y CAGR: 18.4%`).
   - Naive fixed-character slicing (e.g. cutting strictly every 500 characters) bisects critical numbers across chunk boundaries (`"0."` in chunk 1 and `"72%"` in chunk 2), destroying mathematical coherence.
@@ -1800,6 +1862,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 - **Why Defensive Degradation Instead of Letting the LLM Guess?**
   - In wealth management, an ungrounded guess about fund returns or exit fees carries legal liability. It is far better to honestly state *"evidence is insufficient"* than to let an AI hallucinate financial figures.
+  - *What Happens When an RM Asks About a Client's Portfolio in the Chatbot?* Since the RAG corpus strictly indexes mutual fund disclosures and zero client data, personal queries like *"What is Rahul Sharma's portfolio summary?"* yield a very low similarity score ($< 0.30$). Defensive Degradation cleanly intercepts the query, completely bypasses the LLM, and returns a safe refusal message, ensuring the chatbot never invents imaginary client holdings.
 
 ###### 3. How was it checked?
 * **Automated Vitest Test Suite (`ragQueryRefinerService.test.ts`):** Verified using dedicated unit tests asserting against real queries:
@@ -2102,9 +2165,9 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-#### 9.2 Agentic AI Architecture & Tooling Framework
+#### 10.2 Agentic AI Architecture & Tooling Framework
 
-##### 9.2.1 LangGraph StateGraph Orchestration & DB Staging
+##### 10.2.1 LangGraph StateGraph Orchestration & DB Staging
 
 *Code References:*
 - **LangGraph Strategy Implementation:** `backend-nodejs/src/modules/agent/strategy/impl/langGraphAgentStrategy.ts`
@@ -2119,6 +2182,15 @@ This section uses the **6 W's of Backend Engineering** across each component of 
      - `START` $\longrightarrow$ `agentReasoningNode`
      - `agentReasoningNode` $\longrightarrow$ (conditional routing via `shouldContinue`) $\longrightarrow$ routes to `toolExecutionNode` if a tool call was decided, or `END` if finished or step limit reached.
      - `toolExecutionNode` $\longrightarrow$ loops back to `agentReasoningNode`.
+   - **`agentReasoningNode` Functionality (Cognitive Planning & Next Step Decider):**
+     - Formats accumulated state messages (`HumanMessage`, `AIMessage`, `ToolMessage`) and passes them alongside the tool schema declarations (`toolRegistry.getGeminiFunctionDeclarations()`) to Google Gemini 2.0 Flash.
+     - Parses the model's function calling response: if Gemini decides a tool is required, it validates arguments and sets `currentToolCall` in state (e.g., `{ name: 'getClientDetails', args: { clientId } }`).
+     - Flags `isFinished: true` once the proposal has been staged or when human advisor feedback has been reconciled, without ever interacting with databases or external network services directly.
+   - **`toolExecutionNode` Functionality (Deterministic Sandbox Execution & State Mutation):**
+     - Consumes the pending `currentToolCall` from state and executes the domain logic via `toolRegistry.executeTool(name, args, context)`.
+     - Executes actual Mongoose queries and domain service operations against MongoDB (fetching KYC, reading risk profiles, filtering eCAS holdings).
+     - Increments the step counter (`stepCount = state.stepCount + 1`), records execution traces (`durationMs`, status), and logs Prometheus metrics (`agent_tool_calls_total`).
+     - Serializes the JSON output into a `ToolMessage` (role: `"function"`), updates domain state variables (`scoreCategory`, `totalInvestable`, `candidateFunds`, `recommendationDraft`), clears `currentToolCall`, and routes back to `agentReasoningNode`.
 2. **Deterministic 5-Step Tool Calling Sequence:**
    - `getClientDetails`: Retrieves KYC and identity verification.
    - `getRiskProfile`: Fetches the client's completed SEBI risk category (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`).
@@ -2133,11 +2205,22 @@ This section uses the **6 W's of Backend Engineering** across each component of 
    - Uses the Strategy Pattern to dynamically switch between `AgentMode.FRAMEWORK` (LangGraph StateGraph) and `AgentMode.VANILLA` (custom ReAct loop) via `agentStrategyResolver.resolve()`.
 
 ###### 2. Why this? (Choices & Trade-offs)
-- **Why LangGraph StateGraph Instead of a Simple Linear Script or Chain?**
+- **Why LangGraph StateGraph Instead of a Simple Linear Script or Chain (Linear vs. Cyclic Workflows)?**
+  - *Linear Pipelines vs. Cyclic Agent Workflows:* Standard LangChain was originally designed for linear pipelines: `Prompt -> LLM -> Output`. However, an agentic AI workflow is inherently not linear—it is **cyclic**:
+    $$\text{Think} \longrightarrow \text{Tool A Call} \longrightarrow \text{Inspect Result} \longrightarrow \text{Tool B Call} \longrightarrow \text{Inspect Result} \longrightarrow \text{Tool C Call} \longrightarrow \text{Inspect Result} \longrightarrow \text{Final Result}$$
+  - *State Management & Loops:* LangGraph introduces robust state management and execution cycles where we can build loops and conditional branching (`shouldContinue` routing). The agent can reason, call a tool, inspect the observation, and decide whether to call another tool or finish.
+  - *LangChain's Role (Message Abstractions):* LangChain was used specifically for its standardized, out-of-the-box message types (`HumanMessage`, `AIMessage`, `ToolMessage`), which LangGraph nodes use to maintain chat history and interact cleanly with the LLM across state machine transitions.
   - *Cyclic Feedback on RM Rejection:* A linear chain cannot loop back. When a human advisor reviews a draft and submits feedback (e.g., *"Reduce equity by 10% and add conservative debt"*), the LangGraph StateGraph takes the RM's feedback as a new input message and cycles through the reasoning loop again to adjust the staged draft.
   - *Typed State Schemas:* `AgentGraphState` explicitly validates every field (`messages`, `traces`, `recommendationDraft`, `stepCount`, `totalInvestable`) at every step using typed reducers, preventing corrupted memory state.
+- **Why the Strict 5-Tool Execution Boundary (Zero Direct Service/DB Access)?**
+  - *Strict Isolation:* The LLM **does not interact with any other backend services, external APIs, or database models directly**. It can only interact through the **5 specific tools** provided to it initially (`getClientDetails`, `getRiskProfile`, `getPortfolioHoldings`, `searchEligibleFunds`, `stageDraftProposal`).
+  - *Deterministic Security & Guardrails:* Limiting the LLM strictly to this 5-tool perimeter prevents arbitrary database writes, prevents unauthorized API calls, and ensures every action passes through application-level validation, schemas, and SEBI compliance checks before touching persisted state.
 - **Why a Strict Staging Boundary Instead of Letting the AI Finalize Recommendations Directly?**
   - *SEBI RIA Compliance & Fiduciary Liability:* Under SEBI (Investment Advisers) Regulations, automated AI advice cannot be finalized or issued to investors without explicit validation and sign-off by a licensed human advisor. Enforcing a strict staging boundary guarantees that AI acts solely as an analytical assistant ("Copilot"), keeping fiduciary accountability and legal responsibility squarely with the human advisor.
+- **Why Does the AI Agent Only Handle Recommendation Flows and Not Answer Ad-Hoc Portfolio Summary Questions?**
+  - *Task-Oriented Workflow vs. Inefficient Chat:* Asking an LLM *"What is the portfolio summary of this client?"* forces an expensive model inference call (~1–2 seconds, token costs) and introduces hallucination risks on exact rupees, units, and returns.
+  - *Direct CRM UI Is Better:* Relationship Managers view client portfolios directly on the dedicated CRM Portfolio Review Dashboard, rendered from MongoDB via indexed REST endpoints (`GET /portfolio-reviews/:id`) in $< 15\text{ms}$ with 100% mathematical precision.
+  - *Focused Agent Responsibility:* The AI Agent is reserved for high-value autonomous tasks: analyzing underperforming `SELL` holdings, calculating investable exit capital, searching compliant replacements via RAG, and staging draft allocation proposals.
 - **Why a Hard Step Cap (`MAX_STEPS = 8`)?**
   - *Cost & Loop Protection:* If the LLM enters an infinite reasoning loop or repeatedly calls the same tool, `shouldContinue()` forces a clean transition to `END` once `stepCount >= 8`, returning `AgentStatus.MAX_STEPS_EXCEEDED` rather than burning token quotas and freezing backend resources.
 - **Why Check SEBI Risk Assessment Status in `shouldContinue()` Rather than Fallback to `MODERATE`?**
@@ -2202,7 +2285,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-##### 9.2.2 The 5 Core Advisory Tools & Schema Validation
+##### 10.2.2 The 5 Core Advisory Tools & Schema Validation
 
 *Code References:*
 - **Tool Registry:** `backend-nodejs/src/modules/agent/tools/toolRegistry.ts`
@@ -2317,9 +2400,9 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-#### 9.3 Core Backend
+#### 10.3 Core Backend
 
-##### 9.3.0 Layered Architecture & Request Processing Pipeline
+##### 10.3.0 Layered Architecture & Request Processing Pipeline
 
 *Code References:*
 - **App Bootstrap & Global Middlewares:** `backend-nodejs/src/app.ts`
@@ -2362,7 +2445,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-##### 9.3.1 Authentication & JWT Lifecycle
+##### 10.3.1 Authentication & JWT Lifecycle
 
 *Code References:*
 - **Auth Controller:** `backend-nodejs/src/modules/auth/controllers/authController.ts`
@@ -2449,7 +2532,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-##### 9.3.2 Fine-Grained RBAC Middleware
+##### 10.3.2 Fine-Grained RBAC Middleware
 
 *Code References:*
 - **Auth & RBAC Middleware:** `backend-nodejs/src/common/middleware/authMiddleware.ts`
@@ -2530,7 +2613,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-##### 9.3.3 MongoDB Schema Design & Indexing Strategies
+##### 10.3.3 MongoDB Schema Design & Indexing Strategies
 
 *Code References:*
 - **Client Schema:** `backend-nodejs/src/modules/customer/models/Client.ts`
@@ -2618,7 +2701,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
 
 ---
 
-##### 9.3.4 eCAS S3 Upload Pipeline & SEBI Advisory Gates
+##### 10.3.4 eCAS S3 Upload Pipeline & SEBI Advisory Gates
 
 *Code References:*
 - **S3 Storage Service:** `backend-nodejs/src/common/services/s3Service.ts`
