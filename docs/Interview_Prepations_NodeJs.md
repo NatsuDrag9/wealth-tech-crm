@@ -466,6 +466,12 @@ sequenceDiagram
   - *Why not send the entire chat history (e.g. all 20 turns)?* Long chat histories cause "prompt bloat," waste tokens, slow down generation, and confuse the AI by mixing up details of funds discussed 10 questions ago.
   - *Why not use an AI summarizer model for past history?* Having an LLM summarize past conversation turns requires an extra AI API call on every user question. That adds 400ms–800ms of lag and doubles API costs. Slicing the last 3 turns from MongoDB takes $< 1\text{ ms}$, costs zero extra API dollars, and accurately answers over 95% of real-world advisor follow-ups.
 
+> [!NOTE]
+> **Interview Defense / Why is `clientId` in `RagConversationTurn`? (Simple English):**  
+> If an interviewer asks: *"Why is `clientId` linked to `RagConversationTurn` if the chatbot only answers questions about mutual funds?"*  
+> **Defense:** *"At first, I planned for the chatbot to do two things: answer questions about mutual funds AND answer questions about a client's portfolio. That is why I linked `clientId` to this model.*  
+> *However, because of tight deadlines, I had to focus on the main features first (reading eCAS PDFs, calculating risk scores, and generating portfolio proposals). I did not have time to finish the client portfolio Q&A feature. So right now, the chatbot only answers questions about mutual funds."*
+
 ---
 
 ##### 5. Corresponding Frontend Flow & Evidence Inspection (`RagChatWidget.tsx`)
@@ -613,19 +619,18 @@ flowchart TD
     TR --> T4
     TR --> T5
 
-    subgraph DB ["MongoDB Execution Boundary"]
+    subgraph DB ["MongoDB Read-Only Boundary"]
         M1[("Read: Client & Profile")]
         M2[("Read: RiskAssessment")]
         M3[("Read: PortfolioReview")]
         M4[("Read: EligibleFund & Factsheets")]
-        M5[("Write: Staged Recommendation Draft (Status: DRAFT)")]
     end
 
     T1 -.-> M1
     T2 -.-> M2
     T3 -.-> M3
     T4 -.-> M4
-    T5 -.-> M5
+    T5 -.-> RAM["In-Memory RAM: Packages RecommendationDraftDto<br/>(ZERO database writes)"]
 
     T1 --> TR
     T2 --> TR
@@ -636,8 +641,10 @@ flowchart TD
     TR -->|"ToolMessage (Sanitized JSON)"| TEN
     TEN -->|"Accumulate State (traces, messages, investableTotal)"| ARN
 
-    END_NODE --> HITL["Human-in-the-Loop Review Gate<br/>Advisor Reviews Staged Draft in UI"]
-    HITL -- "Approve" --> APPROVED["Final Client Recommendation PDF Generated"]
+    END_NODE --> HITL["Human-in-the-Loop Review Gate (ProposalDrawer)<br/>Advisor Reviews & Adjusts Pre-filled Allocations"]
+    HITL -- "Clicks 'Create Recommendation Proposal'" --> PERSIST[("MongoDB: PortfolioRecommendation created with status 'SAVED'")]
+    PERSIST --> DETAIL_DRAWER["Advisor opens ProposalDetailDrawer & clicks 'Generate PDF'"]
+    DETAIL_DRAWER --> APPROVED["Final Client Recommendation PDF Generated"]
     HITL -- "Needs Adjustments (reviewFeedback)" --> ARN
 ```
 
@@ -769,7 +776,7 @@ Every request to Gemini includes two primary components:
     }
   }
   ```
-- **Backend Execution:** Node.js executes `stageRecommendationDraftTool.ts` $\rightarrow$ persists the staged draft proposal in MongoDB with audit traces.
+- **Backend Execution:** Node.js executes `stageRecommendationDraftTool.ts` $\rightarrow$ validates allocations in RAM and packages the in-memory draft proposal (`RecommendationDraftDto`) with audit traces.
 
 ---
 
@@ -798,7 +805,7 @@ Every request to Gemini includes two primary components:
    - *Non-Empty Allocation Check:* Validates that `allocations` array contains at least one fund allocation.
    - *Deterministic Math & Reinvestment Balance Check:* Sums all proposed amounts (`allocatedTotal`) and validates against `totalInvestable`.
    - *Holding Replacement Linkage:* Verifies that replacement funds properly link back to sold holdings via `replacesEntryId`.
-   - *Staging Gate:* Flags compliance errors (`compliancePassed: false`) if amounts mismatch, and stages the draft proposal with status `SAVED` in MongoDB for mandatory human RM sign-off.
+   - *Staging Gate:* Flags compliance errors (`compliancePassed: false`) if amounts mismatch, and stages the draft proposal in RAM (`RecommendationDraftDto`) to pre-populate `ProposalDrawer` so the human RM can review, adjust, and persist to MongoDB with status `SAVED`.
 
 ---
 
@@ -2198,9 +2205,9 @@ This section uses the **6 W's of Backend Engineering** across each component of 
    - `searchEligibleFunds`: Hybrid RAG search retrieving factsheet disclosures filtered strictly by the client's risk suitability.
    - `stageDraftProposal`: Validates total amounts, checks SEBI compliance, and creates an editable draft recommendation proposal.
 3. **Strict Database Staging Boundary (Human-in-the-Loop):**
-   - The AI Agent has **ZERO authority to finalize or directly issue recommendations**.
-   - The agent can only stage an editable **draft proposal** (`RecommendationDraftDto`) in MongoDB with status `SAVED`.
-   - A licensed human Relationship Manager / Advisor must manually review, adjust fund percentages if needed, and click "Approve Recommendation" before any official advice or client PDF can be generated.
+   - The AI Agent has **ZERO authority to finalize recommendations or write to the database**.
+   - The agent can only assemble an editable in-memory **draft proposal** (`RecommendationDraftDto`) in RAM, which pre-populates `ProposalDrawer` in the frontend.
+   - A licensed human Relationship Manager / Advisor must manually review, adjust fund amounts if needed, and click "Create Recommendation Proposal" to persist the draft to MongoDB with status `SAVED`. Official client PDFs are compiled only after a second explicit approval step.
 4. **Pluggable Architecture (Agent Strategy Resolver):**
    - Uses the Strategy Pattern to dynamically switch between `AgentMode.FRAMEWORK` (LangGraph StateGraph) and `AgentMode.VANILLA` (custom ReAct loop) via `agentStrategyResolver.resolve()`.
 
@@ -2330,7 +2337,7 @@ This section uses the **6 W's of Backend Engineering** across each component of 
    - **`searchEligibleFunds` (`fundResearchRagTool.ts`):**
      - *Checks & Processing:* Pre-filters catalog funds by active status and the client's SEBI risk category (`scoreCategory`); invokes Stage 3 Hybrid RAG retrieval (`$vectorSearch` + `$text`) over fund factsheets; extracts ISIN, fund name, risk rating, and expense ratio disclosures for grounded replacement options.
    - **`stageDraftProposal` (`stageRecommendationDraftTool.ts`):**
-     - *Checks & Processing:* Validates that `allocations` array is non-empty; deterministically sums `allocatedTotal` and verifies against `totalInvestable`; validates replacement target linkage (`replacesEntryId`); enforces SEBI compliance checks (flags warnings if amounts mismatch); stages the proposal in draft state (`SAVED`) in MongoDB for mandatory human RM review and approval.
+     - *Checks & Processing:* Validates that `allocations` array is non-empty; deterministically sums `allocatedTotal` and verifies against `totalInvestable`; validates replacement target linkage (`replacesEntryId`); enforces SEBI compliance checks (flags warnings if amounts mismatch); packages the proposal in RAM as an in-memory draft (`RecommendationDraftDto`) to pre-populate `ProposalDrawer` so the human RM can review, adjust, and persist to MongoDB with status `SAVED`.
 3. **Sandboxed Error Isolation:**
    - `toolRegistry.executeTool()` wraps all tool executions in a `try/catch` block. If a tool fails (e.g., database timeout or invalid argument), it returns `{ error: "Tool 'xyz' failed..." }`. It **never throws an unhandled exception**, preventing the Node.js server or the LangGraph loop from crashing.
 
