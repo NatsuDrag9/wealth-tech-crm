@@ -139,7 +139,7 @@ services:
       args:
         VITE_JAVA_API_BASE_URL: /java-wtc-api/v1
         VITE_NODEJS_API_BASE_URL: /nodejs-wtc-api/v1
-        VITE_DEFAULT_BACKEND: nodejs
+        VITE_DEFAULT_BACKEND: java
     container_name: crm-frontend
     restart: "${RESTART_POLICY:-no}"
     depends_on:
