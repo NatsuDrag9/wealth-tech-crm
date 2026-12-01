@@ -13,13 +13,18 @@ export const transformKeysToSnakeCase = (
 ): unknown => {
   let target = data;
 
-  // If a Mongoose Document instance was passed, convert to plain JS object first
+  // If a Mongoose Document instance was passed, serialize via toJSON() so schema transforms and virtuals apply
   if (
     target !== null &&
     typeof target === 'object' &&
+    !(target instanceof Date) &&
+    !(target instanceof mongoose.Types.ObjectId) &&
+    !Buffer.isBuffer(target) &&
     typeof (target as { toObject?: () => unknown }).toObject === 'function'
   ) {
-    target = (target as { toObject: () => unknown }).toObject();
+    target = typeof (target as { toJSON?: () => unknown }).toJSON === 'function'
+      ? (target as { toJSON: () => unknown }).toJSON()
+      : (target as { toObject: () => unknown }).toObject();
   }
 
   // Prevent infinite recursion on circular references
@@ -48,6 +53,12 @@ export const transformKeysToSnakeCase = (
     for (const [key, value] of Object.entries(record)) {
       // Don't modify private Mongoose fields or internal symbols
       if (key.startsWith('__') || key.startsWith('$')) {
+        continue;
+      }
+      if (key === '_id') {
+        if (transformed.id === undefined && record.id === undefined) {
+          transformed.id = transformKeysToSnakeCase(value, seen);
+        }
         continue;
       }
       transformed[camelToSnake(key)] = transformKeysToSnakeCase(value, seen);

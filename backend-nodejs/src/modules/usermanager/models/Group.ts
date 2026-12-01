@@ -15,4 +15,14 @@ const groupSchema = new Schema<IGroup>(
     { timestamps: true }
 );
 
+// toJSON transform: map _id to id
+groupSchema.set('toJSON', {
+    transform: (_doc, ret: Record<string, any>) => {
+        ret.id = ret._id;
+        delete ret._id;
+        delete ret.__v;
+        return ret;
+    },
+});
+
 export const Group = model<IGroup>('Group', groupSchema);

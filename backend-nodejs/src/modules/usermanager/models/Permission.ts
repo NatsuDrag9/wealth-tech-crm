@@ -16,4 +16,14 @@ const permissionSchema = new Schema<IPermission>({
     { timestamps: true }
 );
 
+// toJSON transform: map _id to id
+permissionSchema.set('toJSON', {
+    transform: (_doc, ret: Record<string, any>) => {
+        ret.id = ret._id;
+        delete ret._id;
+        delete ret.__v;
+        return ret;
+    },
+});
+
 export const Permission = model<IPermission>('Permission', permissionSchema);
