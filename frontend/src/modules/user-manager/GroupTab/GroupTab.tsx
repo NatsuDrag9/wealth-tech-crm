@@ -48,8 +48,8 @@ export function GroupTab(): ReactElement {
     data: roles = [],
     isLoading: isRolesLoading,
   } = useGetGroupRolesQuery(
-    activeGroup ? activeGroup.id : '',
-    { skip: !activeGroup },
+    activeGroup?.id ?? '',
+    { skip: !activeGroup?.id },
   );
 
   function handleAddDepartment() {
@@ -156,7 +156,7 @@ export function GroupTab(): ReactElement {
           ) : null}
 
           {groups.map((group) => {
-            const isActive = activeGroup && activeGroup.id === group.id;
+            const isActive = Boolean(activeGroup?.id && activeGroup.id === group.id);
             const itemClasses = [
               'group-tab__group-item',
               isActive ? 'group-tab__group-item--active' : '',
@@ -167,7 +167,7 @@ export function GroupTab(): ReactElement {
             return (
               <button
                 type="button"
-                key={group.id}
+                key={group.id ?? group.name}
                 className={itemClasses}
                 onClick={() => setSelectedGroup(group)}
               >
