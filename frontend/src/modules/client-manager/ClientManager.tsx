@@ -14,13 +14,13 @@ import { MainButton } from '@/components/buttons';
 import { StandardTable } from '@/components/tables';
 import { Pagination } from '@/components/generics';
 import { useGetClientsQuery } from '@/services/api/clientApi';
-import { useGetUsersDropdownQuery } from '@/services/api/userManagerApi';
 import type { ClientRecord, ClientStatus } from '@/definitions/clientTypes';
-import type { DropdownType } from '@/types/genericTypes';
+import { type DropdownType } from '@/types/genericTypes';
 import { createClientColumns } from './clientColumns';
 import { ClientDrawer } from './ClientDrawer';
 import { ClientProfileDrawer } from './ClientProfileDrawer';
 import { BulkReassignDrawer } from './BulkReassignDrawer';
+import { useRmUsersDropdown } from './useRmUsersDropdown';
 import './ClientManager.scss';
 
 const STATUS_FILTER_OPTIONS: DropdownType[] = [
@@ -46,7 +46,7 @@ export function ClientManager(): ReactElement {
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
   const [isReassignOpen, setIsReassignOpen] = useState(false);
 
-  const { data: userOptions = [] } = useGetUsersDropdownQuery();
+  const { rmOptions } = useRmUsersDropdown();
 
   const { data: clientsData, isLoading } = useGetClientsQuery({
     search: searchTerm || undefined,
@@ -58,12 +58,9 @@ export function ClientManager(): ReactElement {
   const rmFilterOptions = useMemo<DropdownType[]>(
     () => [
       { displayName: 'All Relationship Managers', value: '' },
-      ...userOptions.map((opt) => ({
-        displayName: opt.display_name,
-        value: String(opt.value),
-      })),
+      ...rmOptions,
     ],
-    [userOptions],
+    [rmOptions],
   );
 
   function handleToggleBulkMode() {

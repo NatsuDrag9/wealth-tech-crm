@@ -194,11 +194,10 @@ export class UserService {
 
   // 6. Get users dropdown, optionally filtered by group and excluding a user ID
   async getUsersDropdown(groupId?: string, excludeUserId?: string): Promise<DropdownOption<string>[]> {
-    if (!groupId) {
-      return [];
+    const filter: FilterQuery<IUser> = {};
+    if (groupId) {
+      filter.group = groupId;
     }
-
-    const filter: FilterQuery<IUser> = { group: groupId };
     if (excludeUserId) {
       filter._id = { $ne: excludeUserId };
     }

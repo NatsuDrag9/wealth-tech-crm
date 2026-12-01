@@ -1,17 +1,15 @@
 import {
   useState,
-  useMemo,
   type ReactElement,
 } from 'react';
 import { UserCheck } from 'lucide-react';
 import { Drawer } from '@/modules/user-manager/Drawer/Drawer';
 import { SingleSelectGenericDropdown } from '@/components/dropdowns';
 import { MainButton } from '@/components/buttons';
-import { useGetUsersDropdownQuery } from '@/services/api/userManagerApi';
 import { useBulkReassignRmMutation } from '@/services/api/clientApi';
 import type { ClientRecord } from '@/definitions/clientTypes';
-import type { DropdownType } from '@/types/genericTypes';
 import { showSuccessToast, showErrorToast } from '@/utils/toastUtils';
+import { useRmUsersDropdown } from './useRmUsersDropdown';
 import './BulkReassignDrawer.scss';
 
 interface BulkReassignDrawerProps {
@@ -30,19 +28,11 @@ export function BulkReassignDrawer({
   const [selectedRmId, setSelectedRmId] = useState<string | null>(null);
 
   const {
-    data: userOptions = [],
+    rmOptions: rmDropdownOptions,
     isLoading: isUsersLoading,
-  } = useGetUsersDropdownQuery();
+  } = useRmUsersDropdown();
 
   const [bulkReassignRm, { isLoading: isReassigning }] = useBulkReassignRmMutation();
-
-  const rmDropdownOptions = useMemo<DropdownType[]>(
-    () => userOptions.map((opt) => ({
-      displayName: opt.display_name,
-      value: String(opt.value),
-    })),
-    [userOptions],
-  );
 
   async function handleConfirmReassign() {
     if (!selectedRmId) {

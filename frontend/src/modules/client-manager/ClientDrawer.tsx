@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useMemo,
   type ReactElement,
 } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
@@ -9,10 +8,10 @@ import * as yup from 'yup';
 import { Drawer } from '@/modules/user-manager/Drawer/Drawer';
 import { FormInput, SingleSelectDropdown, FormDateInput } from '@/components/form-inputs';
 import { MainButton } from '@/components/buttons';
-import { useGetUsersDropdownQuery } from '@/services/api/userManagerApi';
 import { useCreateClientMutation } from '@/services/api/clientApi';
-import type { DropdownType } from '@/types/genericTypes';
+import { type DropdownType } from '@/types/genericTypes';
 import { showSuccessToast, showErrorToast } from '@/utils/toastUtils';
+import { useRmUsersDropdown } from './useRmUsersDropdown';
 import './ClientDrawer.scss';
 
 interface ClientFormData {
@@ -67,7 +66,7 @@ export function ClientDrawer({
   onClose,
 }: ClientDrawerProps): ReactElement | null {
   const [createClient, { isLoading: isCreating }] = useCreateClientMutation();
-  const { data: userOptions = [], isLoading: isUsersLoading } = useGetUsersDropdownQuery();
+  const { rmOptions: rmDropdownOptions, isLoading: isUsersLoading } = useRmUsersDropdown();
 
   const methods = useForm<ClientFormData>({
     resolver: yupResolver(clientValidationSchema),
@@ -88,14 +87,6 @@ export function ClientDrawer({
     },
     mode: 'onBlur',
   });
-
-  const rmDropdownOptions = useMemo<DropdownType[]>(
-    () => userOptions.map((opt) => ({
-      displayName: opt.display_name,
-      value: String(opt.value),
-    })),
-    [userOptions],
-  );
 
   useEffect(() => {
     if (!isOpen) return;
