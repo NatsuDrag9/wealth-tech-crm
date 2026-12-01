@@ -32,4 +32,5 @@ export interface AuthState {
   accessToken: string | null;
   permissions: PermissionCode[];
   isAuthenticated: boolean;
+  isAuthInitialized: boolean;
 }

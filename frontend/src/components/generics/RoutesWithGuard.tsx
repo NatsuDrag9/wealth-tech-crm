@@ -18,7 +18,25 @@ interface RoutesWithGuardProps {
 function RouteGuard({ route, children }: GuardProps): React.ReactElement {
   const location = useLocation();
   const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated);
+  const isAuthInitialized = useAppSelector((state) => state.auth.isAuthInitialized);
   const { hasAllPermissions } = usePermission();
+
+  if (!route.isPublic && !isAuthInitialized) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '100vh',
+          color: '#64748b',
+          fontSize: '1.4rem',
+        }}
+      >
+        Restoring session...
+      </div>
+    );
+  }
 
   if (!route.isPublic && !isAuthenticated) {
     return <Navigate to="/login" state={{ from: location }} replace />;

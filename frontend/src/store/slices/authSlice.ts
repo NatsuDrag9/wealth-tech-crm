@@ -7,6 +7,7 @@ const initialState: AuthState = {
   accessToken: null,
   permissions: [],
   isAuthenticated: false,
+  isAuthInitialized: false,
 };
 
 export const authSlice = createSlice({
@@ -27,18 +28,28 @@ export const authSlice = createSlice({
         state.permissions = action.payload.permissions;
       }
       state.isAuthenticated = true;
+      state.isAuthInitialized = true;
     },
     setPermissions: (state, action: PayloadAction<PermissionCode[]>) => {
       state.permissions = action.payload;
+    },
+    setAuthInitialized: (state) => {
+      state.isAuthInitialized = true;
     },
     logout: (state) => {
       state.user = null;
       state.accessToken = null;
       state.permissions = [];
       state.isAuthenticated = false;
+      state.isAuthInitialized = true;
     },
   },
 });
 
-export const { setCredentials, setPermissions, logout } = authSlice.actions;
+export const {
+  setCredentials,
+  setPermissions,
+  setAuthInitialized,
+  logout,
+} = authSlice.actions;
 export default authSlice.reducer;

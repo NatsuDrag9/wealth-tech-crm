@@ -100,6 +100,7 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
     const newAccessToken = generateAccessToken(user.email);
 
     const role = user.role as unknown as PopulatedRole;
+    const roleName = role?.name || 'ADMIN';
     const permissions = role?.permissions?.map((p) => p.codename) || [];
 
     logger.info({ email: decoded.email }, 'Access token refreshed successfully');
@@ -107,7 +108,14 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
     return res.status(200).json({
         accessToken: newAccessToken,
         tokenType: 'Bearer',
+        role: roleName,
         permissions,
+        user: {
+            id: user._id.toString(),
+            email: user.email,
+            fullName: user.fullName,
+            role: roleName,
+        },
     });
 });
 
