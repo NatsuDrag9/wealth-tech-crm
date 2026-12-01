@@ -25,7 +25,7 @@ import './GroupTab.scss';
 
 export function GroupTab(): ReactElement {
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedGroup, setSelectedGroup] = useState<GroupRecord | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | number | null>(null);
 
   // Drawer states
   const [isDeptDrawerOpen, setIsDeptDrawerOpen] = useState(false);
@@ -42,7 +42,7 @@ export function GroupTab(): ReactElement {
   });
 
   const groups = groupsData?.results ?? [];
-  const activeGroup = selectedGroup ?? groups[0] ?? null;
+  const activeGroup = groups.find((g) => g.id === selectedGroupId) ?? groups[0] ?? null;
 
   const {
     data: roles = [],
@@ -169,7 +169,7 @@ export function GroupTab(): ReactElement {
                 type="button"
                 key={group.id ?? group.name}
                 className={itemClasses}
-                onClick={() => setSelectedGroup(group)}
+                onClick={() => setSelectedGroupId(group.id)}
               >
                 <div className="group-tab__group-info">
                   <span className="group-tab__group-name">{group.name}</span>
