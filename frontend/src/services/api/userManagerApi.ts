@@ -4,6 +4,7 @@ import type { DropdownOption } from '@/definitions/commonTypes';
 import type { PermissionItem } from '@/definitions/tableTypes';
 import type {
   UserRecord,
+  UserReportsTo,
   UsersPaginatedResponse,
   GetUsersQueryParams,
   CreateUserPayload,
@@ -20,6 +21,28 @@ import type {
   GetRolesDropdownParams,
   GetUsersDropdownParams,
 } from '@/definitions/userManagerTypes';
+import { transformPermissionBackendToFrontend } from '@/types/genericTypes';
+
+function normalizeReportsTo(raw: UserRecord['reportsTo'] | UserRecord['reports_to']): UserReportsTo {
+  if (!raw) return null;
+  if (typeof raw === 'object' && 'full_name' in raw && !('fullName' in raw)) {
+    const record = raw as { id: string | number; full_name?: string; email?: string };
+    return {
+      ...record,
+      fullName: record.full_name,
+    };
+  }
+  return raw as UserReportsTo;
+}
+
+function normalizeUserRecord(user: UserRecord): UserRecord {
+  return {
+    ...user,
+    fullName: user.fullName ?? user.full_name,
+    reportsTo: normalizeReportsTo(user.reportsTo ?? user.reports_to),
+    createdAt: user.createdAt ?? user.created_at,
+  };
+}
 
 export const userManagerApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
@@ -33,6 +56,10 @@ export const userManagerApi = baseApi.injectEndpoints({
           page_size: params?.pageSize ?? params?.page_size ?? 50,
         },
       }),
+      transformResponse: (response: UsersPaginatedResponse) => ({
+        ...response,
+        results: response.results.map(normalizeUserRecord),
+      }),
       providesTags: (result) => (result
         ? [
           ...result.results.map(({ id }) => ({ type: 'User' as const, id })),
@@ -43,6 +70,7 @@ export const userManagerApi = baseApi.injectEndpoints({
 
     getUserById: builder.query<UserRecord, string | number>({
       query: (id) => ({ url: ENDPOINTS.USER_DETAIL(id) }),
+      transformResponse: normalizeUserRecord,
       providesTags: (_result, _error, id) => [{ type: 'User', id }],
     }),
 
@@ -52,6 +80,7 @@ export const userManagerApi = baseApi.injectEndpoints({
         method: 'POST',
         body,
       }),
+      transformResponse: normalizeUserRecord,
       invalidatesTags: [{ type: 'User', id: 'LIST' }],
     }),
 
@@ -61,6 +90,7 @@ export const userManagerApi = baseApi.injectEndpoints({
         method: 'PATCH',
         body: patch,
       }),
+      transformResponse: normalizeUserRecord,
       invalidatesTags: (_result, _error, { id }) => [
         { type: 'User', id },
         { type: 'User', id: 'LIST' },
@@ -176,12 +206,14 @@ export const userManagerApi = baseApi.injectEndpoints({
     // 4. Permissions Catalogue
     getPermissions: builder.query<PermissionItem[], void>({
       query: () => ({ url: ENDPOINTS.PERMISSIONS }),
+      transformResponse: (response: unknown[]) => response.map(transformPermissionBackendToFrontend),
       providesTags: ['Permission'],
     }),
 
     // 5. Cascading Dropdown Endpoints
     getGroupsDropdown: builder.query<DropdownOption[], void>({
       query: () => ({ url: ENDPOINTS.GROUPS_DROPDOWN }),
+      providesTags: [{ type: 'Group', id: 'LIST' }],
     }),
 
     getRolesDropdown: builder.query<DropdownOption[], GetRolesDropdownParams | void>({
@@ -189,6 +221,7 @@ export const userManagerApi = baseApi.injectEndpoints({
         url: ENDPOINTS.ROLES_DROPDOWN,
         params: params?.groupId ? { groupId: params.groupId, group_id: params.groupId } : undefined,
       }),
+      providesTags: [{ type: 'Role', id: 'LIST' }],
     }),
 
     getUsersDropdown: builder.query<DropdownOption[], GetUsersDropdownParams | void>({
@@ -201,6 +234,7 @@ export const userManagerApi = baseApi.injectEndpoints({
           exclude_user_id: params?.excludeUserId || undefined,
         },
       }),
+      providesTags: [{ type: 'User', id: 'LIST' }],
     }),
   }),
 });
