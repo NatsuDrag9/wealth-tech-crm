@@ -63,7 +63,7 @@ export const ragApi = baseApi.injectEndpoints({
           body: {
             query: body.query,
             conversationId: body.conversationId,
-            clientId: body.clientId ? Number(body.clientId) : undefined,
+            clientId: body.clientId ? (isJava ? Number(body.clientId) : body.clientId) : undefined,
             candidateIsins: body.candidateIsins,
             topK: body.topK,
             similarityThreshold: body.similarityThreshold,

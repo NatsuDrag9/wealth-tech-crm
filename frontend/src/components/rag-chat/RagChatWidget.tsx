@@ -3,6 +3,7 @@ import {
   useRef,
   useEffect,
   type ReactElement,
+  type ReactNode,
   type FormEvent,
 } from 'react';
 import {
@@ -63,6 +64,88 @@ function EvidenceDetailModal({
   );
 }
 
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+  let offset = 0;
+  return tokens
+    .filter((token) => token.length > 0)
+    .map((token) => {
+      const key = `${offset}-${token.slice(0, 12)}`;
+      offset += token.length;
+      if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+        return <strong key={key}>{token.slice(2, -2)}</strong>;
+      }
+      if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+        return <em key={key}>{token.slice(1, -1)}</em>;
+      }
+      return token;
+    });
+}
+
+function renderFormattedMessage(text: string): ReactElement {
+  const lines = text.split(/\r?\n/);
+  const blocks: ReactElement[] = [];
+  let listItems: Array<{ id: string; text: string }> = [];
+
+  const flushList = (keyPrefix: string) => {
+    if (listItems.length === 0) return;
+    blocks.push(
+      <ul key={`${keyPrefix}-ul`} className="rag-chat-drawer__md-list">
+        {listItems.map((item) => (
+          <li key={item.id}>
+            {renderInlineMarkdown(item.text)}
+          </li>
+        ))}
+      </ul>,
+    );
+    listItems = [];
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    const key = `blk-${idx}`;
+
+    if (!line) {
+      flushList(key);
+      return;
+    }
+
+    if (/^---+$/.test(line)) {
+      flushList(key);
+      blocks.push(<hr key={key} className="rag-chat-drawer__md-hr" />);
+      return;
+    }
+
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      flushList(key);
+      blocks.push(
+        <h4 key={key} className="rag-chat-drawer__md-heading">
+          {renderInlineMarkdown(headingMatch[1])}
+        </h4>,
+      );
+      return;
+    }
+
+    const listMatch = line.match(/^[-*]\s+(.+)$/);
+    if (listMatch) {
+      listItems.push({ id: `${key}-li`, text: listMatch[1] });
+      return;
+    }
+
+    flushList(key);
+    blocks.push(
+      <p key={key} className="rag-chat-drawer__md-p">
+        {renderInlineMarkdown(line)}
+      </p>,
+    );
+  });
+
+  flushList('end');
+
+  return <div className="rag-chat-drawer__md">{blocks}</div>;
+}
+
 function ChatMessageItem({
   message,
   onInspectChunk,
@@ -78,7 +161,7 @@ function ChatMessageItem({
       }`}
     >
       <div className="rag-chat-drawer__msg-bubble">
-        {message.text}
+        {isUser ? message.text : renderFormattedMessage(message.text)}
       </div>
 
       <div className="rag-chat-drawer__msg-meta">
