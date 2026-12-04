@@ -9,10 +9,11 @@ import {
   Sparkles,
   Bot,
   Layers,
+  Edit3,
 } from 'lucide-react';
 import { MainButton } from '@/components/buttons';
 import { useRunAgentMutation } from '@/services/api/agentApi';
-import { useAppDispatch } from '@/store';
+import { useAppDispatch, useAppSelector } from '@/store';
 import { setLatestAgentResult } from '@/store/slices/agentSlice';
 import { getActiveAgentMode } from '@/config/agentConfig';
 import type {
@@ -27,11 +28,20 @@ export function RecommendationDiffModal({
   clientId,
   proposal,
   latestReview,
+  isAiGenerated,
+  onEditProposal,
   onProposalRefined,
 }: RecommendationDiffModalProps): ReactElement | null {
   const dispatch = useAppDispatch();
+  const latestAgentResult = useAppSelector((state) => state.agent.latestResult);
   const [feedbackText, setFeedbackText] = useState('');
   const [runAgent, { isLoading: isRefining }] = useRunAgentMutation();
+
+  const isAiProposal = isAiGenerated ?? Boolean(
+    proposal?.id
+    && latestAgentResult?.stagedRecommendation?.id
+    && String(latestAgentResult.stagedRecommendation.id) === String(proposal.id),
+  );
 
   const diffRows = useMemo<DiffRowData[]>(() => {
     if (!proposal || !proposal.funds) return [];
@@ -245,26 +255,60 @@ export function RecommendationDiffModal({
             </table>
           </div>
 
-          {/* Relationship Manager Review & Refinement Loop */}
-          <div className="recommendation-diff-modal__review-section">
-            <h3 className="recommendation-diff-modal__review-title">
-              Relationship Manager Review & AI Re-Run Loop
-            </h3>
-            <p className="recommendation-diff-modal__review-desc">
-              Have client feedback or specific allocation adjustments?
-              Enter your review notes below and trigger the backend AI agent to re-evaluate
-              fund selection and adjust the staged proposal.
-            </p>
+          {/* Relationship Manager Review & Refinement Loop (AI proposals only) */}
+          {isAiProposal ? (
+            <div className="recommendation-diff-modal__review-section">
+              <h3 className="recommendation-diff-modal__review-title">
+                Relationship Manager Review & AI Re-Run Loop
+              </h3>
+              <p className="recommendation-diff-modal__review-desc">
+                Have client feedback or specific allocation adjustments?
+                Enter your review notes below and trigger the backend AI agent to re-evaluate
+                fund selection and adjust the staged proposal.
+              </p>
 
-            <textarea
-              className="recommendation-diff-modal__review-textarea"
-              placeholder="e.g. Client requested lower equity risk; reduce tech funds by 15% and reallocate to conservative debt funds..."
-              value={feedbackText}
-              onChange={(e) => setFeedbackText(e.target.value)}
-              disabled={isRefining}
-            />
+              <textarea
+                className="recommendation-diff-modal__review-textarea"
+                placeholder="e.g. Client requested lower equity risk; reduce tech funds by 15% and reallocate to conservative debt funds..."
+                value={feedbackText}
+                onChange={(e) => setFeedbackText(e.target.value)}
+                disabled={isRefining}
+              />
 
-            <div className="recommendation-diff-modal__review-actions">
+              <div className="recommendation-diff-modal__review-actions">
+                <MainButton
+                  label="Close"
+                  variant="secondary"
+                  size="md"
+                  onClick={onClose}
+                />
+
+                {onEditProposal ? (
+                  <MainButton
+                    label="Update Funds"
+                    variant="secondary"
+                    size="md"
+                    icon={<Edit3 size={16} />}
+                    iconPosition="left"
+                    onClick={onEditProposal}
+                    disabled={isRefining}
+                  />
+                ) : null}
+
+                <MainButton
+                  label={isRefining ? 'Re-running Agent Loop...' : 'Refine with AI Agent'}
+                  variant="primary"
+                  size="md"
+                  icon={isRefining ? <Sparkles size={16} /> : <Bot size={16} />}
+                  iconPosition="left"
+                  onClick={handleRefineWithAi}
+                  disabled={!feedbackText.trim() || isRefining}
+                  isLoading={isRefining}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="recommendation-diff-modal__footer-actions">
               <MainButton
                 label="Close"
                 variant="secondary"
@@ -272,18 +316,18 @@ export function RecommendationDiffModal({
                 onClick={onClose}
               />
 
-              <MainButton
-                label={isRefining ? 'Re-running Agent Loop...' : 'Refine with AI Agent'}
-                variant="primary"
-                size="md"
-                icon={isRefining ? <Sparkles size={16} /> : <Bot size={16} />}
-                iconPosition="left"
-                onClick={handleRefineWithAi}
-                disabled={!feedbackText.trim() || isRefining}
-                isLoading={isRefining}
-              />
+              {onEditProposal ? (
+                <MainButton
+                  label="Update Funds"
+                  variant="primary"
+                  size="md"
+                  icon={<Edit3 size={16} />}
+                  iconPosition="left"
+                  onClick={onEditProposal}
+                />
+              ) : null}
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

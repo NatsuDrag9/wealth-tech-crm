@@ -6,6 +6,8 @@ export interface RecommendationDiffModalProps {
   clientId: string;
   proposal: PortfolioRecommendation | null;
   latestReview?: PortfolioReview | null;
+  isAiGenerated?: boolean;
+  onEditProposal?: () => void;
   onProposalRefined?: () => void;
 }
 

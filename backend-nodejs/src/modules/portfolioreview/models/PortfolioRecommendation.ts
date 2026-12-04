@@ -18,7 +18,6 @@ export interface IPortfolioRecommendation extends Document {
     flowType: RecommendationFlowType;
     status: RecommendationStatus;
     investorCategory?: ScoreCategoryCode | null;
-    generatedDocumentUrl?: string | null;
     documentS3Key?: string | null;
     funds: IRecommendationFundItem[];
     createdAt: Date;
@@ -64,7 +63,6 @@ const portfolioRecommendationSchema = new Schema<IPortfolioRecommendation>(
             enum: Object.values(ScoreCategoryCode),
             default: null,
         },
-        generatedDocumentUrl: { type: String, default: null },
         documentS3Key: { type: String, default: null },
         funds: [recommendationFundSchema],
     },

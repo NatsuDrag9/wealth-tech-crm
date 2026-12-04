@@ -42,6 +42,7 @@ export function AdvisoryTab({
   const dispatch = useAppDispatch();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [selectedProposal, setSelectedProposal] = useState<PortfolioRecommendation | null>(null);
+  const [proposalToEdit, setProposalToEdit] = useState<PortfolioRecommendation | null>(null);
   const [isDiffModalOpen, setIsDiffModalOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [agentMode, setAgentMode] = useState<AgentMode>(() => getActiveAgentMode());
@@ -318,11 +319,12 @@ export function AdvisoryTab({
         onClose={() => {
           setIsCreateOpen(false);
           setAgentResult(null);
+          setProposalToEdit(null);
         }}
         clientId={clientId}
         latestReview={latestReview}
         onSuccess={() => refetch()}
-        stagedRecommendation={agentResult?.stagedRecommendation}
+        stagedRecommendation={agentResult?.stagedRecommendation ?? proposalToEdit}
         recommendationDraft={agentResult?.recommendationDraft}
       />
 
@@ -340,6 +342,15 @@ export function AdvisoryTab({
         clientId={clientId}
         proposal={latestProposal}
         latestReview={latestReview}
+        onEditProposal={
+          latestProposal && latestProposal.status !== 'PDF_GENERATED'
+            ? () => {
+              setIsDiffModalOpen(false);
+              setProposalToEdit(latestProposal);
+              setIsCreateOpen(true);
+            }
+            : undefined
+        }
       />
     </div>
   );
