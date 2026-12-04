@@ -132,6 +132,25 @@ export const portfolioApi = baseApi.injectEndpoints({
       ],
     }),
 
+    uploadEcas: builder.mutation<
+    { status: string; message: string; portfolioReviewId?: string | null },
+    { clientId: string | number; file: File }
+    >({
+      query: ({ clientId, file }) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('clientId', String(clientId));
+        return {
+          url: ENDPOINTS.PORTFOLIO_ECAS_UPLOAD,
+          method: 'POST',
+          body: formData,
+        };
+      },
+      invalidatesTags: (_result, _error, { clientId }) => [
+        { type: 'PortfolioReview', id: `CLIENT_${clientId}` },
+      ],
+    }),
+
     getRecommendationsByClient: builder.query<PortfolioRecommendation[], string | number>({
       query: (clientId) => ({
         url: ENDPOINTS.PORTFOLIO_RECOMMENDATIONS,
@@ -195,6 +214,7 @@ export const {
   useGetLatestReviewQuery,
   useGetReviewHistoryQuery,
   useCreateSampleReviewMutation,
+  useUploadEcasMutation,
   useGetRecommendationsByClientQuery,
   useGetRecommendationByIdQuery,
   useCreateRecommendationMutation,

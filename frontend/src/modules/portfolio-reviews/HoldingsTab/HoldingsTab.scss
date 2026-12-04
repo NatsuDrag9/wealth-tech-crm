@@ -5,6 +5,28 @@
   flex-direction: column;
   gap: $spacing-6;
 
+  &__toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: $spacing-4;
+    flex-wrap: wrap;
+  }
+
+  &__toolbar-note {
+    font-size: $font-size-xs;
+    color: $neutral-600;
+  }
+
+  &__actions,
+  &__empty-actions {
+    display: flex;
+    align-items: center;
+    gap: $spacing-3;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
   &__metrics-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);

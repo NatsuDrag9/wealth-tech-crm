@@ -1,9 +1,10 @@
 ### 1. End-to-End Flow (Adaptive RAG Pipeline & Chatbot)
 
-#### Scope: Fund Intelligence vs. Client CRM Data
-Before looking at the technical flow, an interviewer will test if you understand the boundaries of the RAG pipeline:
-* **What RAG Does (Fund Intelligence):** Answers research questions about mutual funds, expense ratios (TER), exit loads, riskometers, and regulatory guidelines by retrieving verified factsheets and Scheme Information Documents (SIDs).
-* **What RAG Does NOT Do (Client CRM Data):** It does **not** answer questions about a client's private account balance or portfolio holdings. Live client balances are loaded directly from MongoDB in under 15 milliseconds on the CRM dashboard without needing an AI.
+#### Scope: Fund Intelligence vs. Client Portfolio Data
+Before looking at the technical flow, an interviewer will test if you understand how unstructured fund documents and structured client holdings are combined without vectorizing tabular portfolio numbers:
+* **Unstructured Fund Intelligence (Vector RAG):** Answers research questions about mutual funds, expense ratios (TER), exit loads, riskometers, and regulatory guidelines by retrieving verified factsheets and Scheme Information Documents (SIDs) from `fund_document_embeddings`.
+* **Structured Client Portfolio Data (Direct PII-Safe Injection):** When `clientId` is provided, `ragSynthesisService` queries the client's latest `PortfolioReview` directly from MongoDB (~1 ms), adds their held ISINs to `candidateIsins` for metadata filtering, and injects the complete holdings summary (sanitized via `piiProtectionGateway`) into the prompt as `[Source 1]`—never chunked into a vector DB (which could drop holdings via `topK` truncation).
+* **Why Option 2A over Alternative 2B (LLM Tool-Calling Router):** In Alternative 2B, the LLM is given tools (`getClientPortfolio`, `searchFundDisclosures`) to decide which source to query. Option 2A was chosen because it was easy to integrate in the existing architecture, avoids an extra LLM round-trip (~1–2s latency and extra token cost) while handling pure fund, pure portfolio, and hybrid queries (e.g. *"What is the TER of the flexi-cap fund in this client's portfolio?"*) in a single grounded call. 
 
 ---
 
@@ -31,15 +32,15 @@ flowchart TD
         
         HIST_FETCH --> PII_MASK["piiProtectionGateway (Forward Pass)<br/>Replaces names, PAN, phone with tokens ({{CLIENT_PAN_1}})<br/>Stores authentic values in Ephemeral Memory Vault"]
         
-        PII_MASK --> PREFILTER["ragRetrievalService: Candidate Pre-Filtering<br/>Locks candidate ISINs to client's approved SEBI risk band"]
+        PII_MASK --> PREFILTER["ragRetrievalService: Candidate Pre-Filtering<br/>Locks candidateIsins to client's SEBI risk band + held PortfolioReview ISINs"]
         
         PREFILTER --> HYBRID["70/30 Hybrid Search (Cosine Vector Similarity 70% + Keyword Match 30%)<br/>Returns Top-5 chunks (evidenceChunks)"]
         STORE -.-> HYBRID
         
-        HYBRID --> GATE{"Evidence Quality Gate<br/>maxSemanticScore >= 0.65?"}
+        HYBRID --> GATE{"Evidence Quality Gate<br/>maxSemanticScore >= 0.45 OR<br/>PortfolioReview present?"}
         
         %% Gate Passed
-        GATE -- "YES (Passed >= 0.65)" --> ASSEMBLE["assembleGroundedPrompt()<br/>Context Injection: Evidence + Sliding Window History"]
+        GATE -- "YES (Passed)" --> ASSEMBLE["assembleGroundedPrompt()<br/>Context Injection: PII-Safe PortfolioReview + Evidence + History"]
         
         %% Gate Failed: Refinement Loop
         GATE -- "NO (Failed < 0.65)" --> EXPAND["ragQueryRefinerService: Query Expansion<br/>Appends SEBI terms (TER, Riskometer, SID) & retries search once"]

@@ -409,9 +409,10 @@ This starts:
 # 1. Start required backing services (MongoDB and LocalStack)
 docker compose up -d mongodb localstack
 
-# 2. Run the Node.js backend
+# 2. Run the Node.js backend (one-time RAG corpus ingestion, then start dev server)
 cd backend-nodejs
 npm install
+npm run rag:ingest   # Ingests assets/rag-sources PDFs into MongoDB once (or: yarn rag:ingest)
 npm run dev
 
 # 3. In another terminal, run the React frontend

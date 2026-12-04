@@ -51,6 +51,8 @@ export const ENDPOINTS = {
   PORTFOLIO_REVIEW: (id: string | number) => `portfolio-reviews/${id}`,
   PORTFOLIO_REVIEW_LATEST: (clientId: string | number) => `portfolio-reviews/client/${clientId}/latest`,
   PORTFOLIO_REVIEW_HISTORY: (clientId: string | number) => `portfolio-reviews/client/${clientId}`,
+  PORTFOLIO_ECAS_UPLOAD: 'portfolio-reviews/ecas/upload',
+  PORTFOLIO_ECAS_GENERATE_SAMPLE: 'portfolio-reviews/ecas/generate-sample',
   PORTFOLIO_RECOMMENDATIONS: 'portfolio-recommendations',
   PORTFOLIO_RECOMMENDATION_DETAIL: (id: string | number) => `portfolio-recommendations/${id}`,
   PORTFOLIO_RECOMMENDATION_GENERATE_PDF: (id: string | number) => `portfolio-recommendations/${id}/generate-pdf`,

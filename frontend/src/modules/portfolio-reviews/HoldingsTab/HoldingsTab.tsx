@@ -1,8 +1,28 @@
-import { useMemo, type ReactElement } from 'react';
-import { Briefcase, Sparkles } from 'lucide-react';
+import {
+  useMemo,
+  useRef,
+  useState,
+  useEffect,
+  type ChangeEvent,
+  type ReactElement,
+} from 'react';
+import {
+  Briefcase,
+  Sparkles,
+  Upload,
+  FileDown,
+  Loader2,
+} from 'lucide-react';
 import { StandardTable } from '@/components/tables';
 import { MainButton } from '@/components/buttons';
-import { useCreateSampleReviewMutation } from '@/services/api/portfolioApi';
+import {
+  useCreateSampleReviewMutation,
+  useUploadEcasMutation,
+} from '@/services/api/portfolioApi';
+import { useAppSelector } from '@/store';
+import { getActiveBaseUrl } from '@/config/backendConfig';
+import { ENDPOINTS } from '@/constants/endpoints';
+import { showSuccessToast, showErrorToast } from '@/utils/toastUtils';
 import type { PortfolioEntry } from '@/definitions/portfolioTypes';
 import { createHoldingsColumns } from './holdingsColumns';
 import type { HoldingsTabProps } from './types';
@@ -15,7 +35,21 @@ export function HoldingsTab({
   onSampleCreated,
 }: HoldingsTabProps): ReactElement {
   const [createSampleReview, { isLoading: isCreatingSample }] = useCreateSampleReviewMutation();
+  const [uploadEcas, { isLoading: isUploadingEcas }] = useUploadEcasMutation();
+  const [isDownloadingSample, setIsDownloadingSample] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const accessToken = useAppSelector((state) => state.auth.accessToken);
   const columns = useMemo(() => createHoldingsColumns(), []);
+
+  const isPendingReview = review?.status === 'PENDING';
+
+  useEffect(() => {
+    if (!isPendingReview) return undefined;
+    const timer = setInterval(() => {
+      onSampleCreated();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [isPendingReview, onSampleCreated]);
 
   async function handleCreateSample() {
     if (!clientId) return;
@@ -27,6 +61,85 @@ export function HoldingsTab({
     }
   }
 
+  async function handleGenerateSampleEcas() {
+    setIsDownloadingSample(true);
+    try {
+      const response = await fetch(
+        `${getActiveBaseUrl()}/${ENDPOINTS.PORTFOLIO_ECAS_GENERATE_SAMPLE}`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+        },
+      );
+      if (!response.ok) {
+        throw new Error('Failed to generate sample eCAS PDF');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `sample_ecas_${Date.now()}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      showSuccessToast('Sample eCAS PDF downloaded');
+    } catch {
+      showErrorToast('Failed to generate sample eCAS PDF');
+    } finally {
+      setIsDownloadingSample(false);
+    }
+  }
+
+  async function handleEcasFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    if (!file || !clientId) return;
+
+    try {
+      await uploadEcas({ clientId, file }).unwrap();
+      showSuccessToast('eCAS uploaded. Parsing holdings & embeddings in background...');
+      onSampleCreated();
+    } catch {
+      showErrorToast('Failed to upload eCAS PDF');
+    }
+  }
+
+  function renderEcasActions(): ReactElement {
+    return (
+      <div className="holdings-tab__actions">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          style={{ display: 'none' }}
+          onChange={handleEcasFileChange}
+        />
+        <MainButton
+          label="Generate Sample eCAS"
+          variant="secondary"
+          size="md"
+          icon={<FileDown size={16} />}
+          iconPosition="left"
+          onClick={handleGenerateSampleEcas}
+          isLoading={isDownloadingSample}
+        />
+        <MainButton
+          label="Upload eCAS PDF"
+          variant="primary"
+          size="md"
+          icon={<Upload size={16} />}
+          iconPosition="left"
+          onClick={() => fileInputRef.current?.click()}
+          isLoading={isUploadingEcas}
+        />
+      </div>
+    );
+  }
+
   const entries = useMemo(() => review?.entries ?? [], [review]);
   const hasEntries = entries.length > 0;
 
@@ -35,6 +148,25 @@ export function HoldingsTab({
       <div className="holdings-tab">
         <div className="holdings-tab__empty-card">
           <p className="holdings-tab__empty-desc">Loading portfolio holdings...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isPendingReview) {
+    return (
+      <div className="holdings-tab">
+        <div className="holdings-tab__empty-card">
+          <div className="holdings-tab__empty-icon">
+            <Loader2 size={28} className="animate-spin" />
+          </div>
+          <h2 className="holdings-tab__empty-title">
+            Processing eCAS Statement...
+          </h2>
+          <p className="holdings-tab__empty-desc">
+            Parsing mutual fund holdings from your uploaded eCAS PDF and generating portfolio
+            embeddings in the background. This view will refresh automatically.
+          </p>
         </div>
       </div>
     );
@@ -51,19 +183,23 @@ export function HoldingsTab({
             No Portfolio Holdings on Record
           </h2>
           <p className="holdings-tab__empty-desc">
-            This client does not have imported CAS holdings or an existing investment portfolio.
-            You can ingest electronic statement records or generate a sample eCAS portfolio session.
+            {review?.status === 'FAILED' && review.note
+              ? review.note
+              : 'Upload an eCAS PDF statement (or generate a sample eCAS PDF) to parse holdings and enable client portfolio RAG queries.'}
           </p>
 
-          <MainButton
-            label="Generate Sample eCAS Portfolio"
-            variant="primary"
-            size="md"
-            icon={<Sparkles size={16} />}
-            iconPosition="left"
-            onClick={handleCreateSample}
-            isLoading={isCreatingSample}
-          />
+          <div className="holdings-tab__empty-actions">
+            {renderEcasActions()}
+            <MainButton
+              label="Quick Sample Portfolio"
+              variant="secondary"
+              size="md"
+              icon={<Sparkles size={16} />}
+              iconPosition="left"
+              onClick={handleCreateSample}
+              isLoading={isCreatingSample}
+            />
+          </div>
         </div>
       </div>
     );
@@ -78,6 +214,12 @@ export function HoldingsTab({
 
   return (
     <div className="holdings-tab">
+      <div className="holdings-tab__toolbar">
+        <span className="holdings-tab__toolbar-note">
+          {review?.note || 'Parsed eCAS holdings & RAG portfolio embeddings active'}
+        </span>
+        {renderEcasActions()}
+      </div>
       {/* Top Metrics Stat Cards */}
       <div className="holdings-tab__metrics-grid">
         <div className="holdings-tab__metric-card">

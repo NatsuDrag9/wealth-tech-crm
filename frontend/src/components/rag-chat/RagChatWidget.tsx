@@ -6,6 +6,7 @@ import {
   type ReactNode,
   type FormEvent,
 } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   MessageSquareQuote,
   X,
@@ -226,6 +227,8 @@ function ChatMessageItem({
 export function RagChatWidget({
   initialOpen = false,
 }: RagChatWidgetProps): ReactElement {
+  const [searchParams] = useSearchParams();
+  const activeClientId = searchParams.get('clientId') || undefined;
   const [isOpen, setIsOpen] = useState(initialOpen);
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_ASSISTANT_MESSAGE]);
@@ -259,6 +262,7 @@ export function RagChatWidget({
       const response = await queryRag({
         query,
         conversationId,
+        clientId: activeClientId,
       }).unwrap();
 
       const assistantMessage: ChatMessage = {
