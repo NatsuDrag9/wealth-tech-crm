@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { execFileSync } from 'child_process';
 import { logger } from '../../../common/utils/logger';
 
 export interface ExtractedPdfPage {
@@ -27,28 +28,34 @@ export class PdfDocumentParserService {
         buffer = fileSource;
       }
 
-      const pages: ExtractedPdfPage[] = [];
-      const content = buffer.toString('latin1');
+      const isPdf = buffer.subarray(0, 5).toString('ascii') === '%PDF-';
 
-      // Attempt to split pages by PDF /Page object markers
-      const rawPages = content.split(/\/Type\s*\/Page[^s]/);
-
-      if (rawPages.length > 1) {
-        for (let i = 1; i < rawPages.length; i++) {
-          const pageContent = rawPages[i];
-          const text = this.extractTextFromRawStream(pageContent);
-          const cleaned = this.cleanExtractedText(text);
-          if (cleaned.length > 0) {
-            pages.push({ pageNumber: i, text: cleaned });
-          }
-        }
+      // For plain text / markdown files or test buffers, return as single cleaned page
+      if (!isPdf) {
+        const cleaned = this.cleanExtractedText(buffer.toString('utf8'));
+        return cleaned ? [{ pageNumber: 1, text: cleaned }] : [];
       }
 
-      // Fallback: If no /Page markers matched (or pure text/markdown format)
-      if (pages.length === 0) {
-        const fullCleaned = this.cleanExtractedText(this.extractTextFromRawStream(content));
-        if (fullCleaned.length > 0) {
-          pages.push({ pageNumber: 1, text: fullCleaned });
+      // Extract real text from compressed PDF streams using poppler's pdftotext
+      const rawText =
+        typeof fileSource === 'string'
+          ? execFileSync('pdftotext', [fileSource, '-'], {
+              encoding: 'utf8',
+              maxBuffer: 50 * 1024 * 1024,
+            })
+          : execFileSync('pdftotext', ['-', '-'], {
+              input: buffer,
+              encoding: 'utf8',
+              maxBuffer: 50 * 1024 * 1024,
+            });
+
+      const pages: ExtractedPdfPage[] = [];
+      const rawPages = rawText.split('\f');
+
+      for (let i = 0; i < rawPages.length; i++) {
+        const cleaned = this.cleanExtractedText(rawPages[i]);
+        if (cleaned.length > 0) {
+          pages.push({ pageNumber: i + 1, text: cleaned });
         }
       }
 
@@ -57,31 +64,6 @@ export class PdfDocumentParserService {
       logger.error({ err: error }, 'Failed to parse PDF document text');
       return [];
     }
-  }
-
-  private extractTextFromRawStream(raw: string): string {
-    const textTokens: string[] = [];
-
-    // Match text blocks enclosed in BT ... ET
-    const btEtRegex = /BT[\s\S]*?ET/g;
-    let btMatch: RegExpExecArray | null;
-
-    while ((btMatch = btEtRegex.exec(raw)) !== null) {
-      const block = btMatch[0];
-      // Match parenthesized text literals: (text)
-      const literalRegex = /\(([^)]+)\)/g;
-      let litMatch: RegExpExecArray | null;
-      while ((litMatch = literalRegex.exec(block)) !== null) {
-        textTokens.push(litMatch[1]);
-      }
-    }
-
-    if (textTokens.length > 0) {
-      return textTokens.join(' ');
-    }
-
-    // Secondary fallback: remove non-printable bytes
-    return raw.replace(/[\x00-\x1F\x7F-\x9F]/g, ' ');
   }
 
   private cleanExtractedText(raw: string): string {

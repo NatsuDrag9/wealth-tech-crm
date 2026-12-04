@@ -7,30 +7,49 @@ import { ragEmbeddingCallsTotal, ragEmbeddingDurationSeconds } from '../metrics/
 
 export const EMBEDDING_DIMENSION = 768;
 
+type FeatureExtractionFn = (
+  text: string,
+  options?: { pooling?: string; normalize?: boolean }
+) => Promise<{ data: Float32Array | number[] }>;
+
 /**
- * Resilient Gemini Embedding Service for Node.js.
- * Produces 768-dimensional vector embeddings with exponential backoff,
- * request timeouts, and deterministic local fallback when offline.
+ * Resilient Embedding Service for Node.js.
+ * Produces 768-dimensional normalized vector embeddings using either:
+ * - Local ONNX model (Xenova/bge-base-en-v1.5 via @huggingface/transformers, default), or
+ * - Google Gemini API (gemini-embedding-001) with exponential backoff & 429 RetryInfo pacing,
+ * with deterministic SHA-256 fallback if unavailable.
  */
 export class GeminiEmbeddingService {
   private readonly apiKey: string;
   private readonly apiBaseUrl: string;
   private readonly embeddingModel: string;
+  private readonly embeddingProvider: string;
+  private readonly localEmbeddingModel: string;
   private readonly connectTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly maxRetries: number;
   private readonly baseDelayMs: number;
+  private readonly rateLimitDelayMs: number;
+  private localExtractorPromise: Promise<FeatureExtractionFn> | null = null;
 
   constructor() {
     this.apiKey = config.gemini.apiKey.trim();
     this.apiBaseUrl = config.gemini.apiBaseUrl.trim().replace(/\/+$/, '');
     this.embeddingModel = config.gemini.embeddingModel.trim() || 'text-embedding-004';
+    this.embeddingProvider = config.gemini.embeddingProvider;
+    this.localEmbeddingModel = config.gemini.localEmbeddingModel;
     this.connectTimeoutMs = config.gemini.connectTimeoutMs;
     this.requestTimeoutMs = config.gemini.requestTimeoutMs;
     this.maxRetries = config.gemini.maxRetries;
     this.baseDelayMs = config.gemini.baseDelayMs;
+    this.rateLimitDelayMs = config.gemini.embeddingRateLimitDelayMs;
 
-    if (this.isLiveKeyConfigured()) {
+    if (this.embeddingProvider === 'local') {
+      logger.info(
+        { model: this.localEmbeddingModel, dimension: EMBEDDING_DIMENSION },
+        'GeminiEmbeddingService initialized in local ONNX mode'
+      );
+    } else if (this.isLiveKeyConfigured()) {
       logger.info(
         { model: this.embeddingModel, baseUrl: this.apiBaseUrl },
         'GeminiEmbeddingService initialized with live API key'
@@ -46,12 +65,56 @@ export class GeminiEmbeddingService {
     return this.apiKey.length > 0 && !this.apiKey.startsWith('your_');
   }
 
+  private async getLocalExtractor(): Promise<FeatureExtractionFn> {
+    if (!this.localExtractorPromise) {
+      this.localExtractorPromise = (async () => {
+        // Dynamic ESM import that TypeScript CommonJS output will not rewrite to require()
+        const dynamicImport = new Function('specifier', 'return import(specifier)') as (
+          specifier: string
+        ) => Promise<{
+          pipeline: (
+            task: string,
+            model: string,
+            options?: { dtype?: string }
+          ) => Promise<FeatureExtractionFn>;
+        }>;
+        const { pipeline } = await dynamicImport('@huggingface/transformers');
+        return pipeline('feature-extraction', this.localEmbeddingModel, { dtype: 'q8' });
+      })();
+    }
+    return this.localExtractorPromise;
+  }
+
+  private async getLocalEmbedding(text: string): Promise<number[]> {
+    const endTimer = ragEmbeddingDurationSeconds.startTimer({ status: 'success' });
+    try {
+      const extractor = await this.getLocalExtractor();
+      const output = await extractor(text, { pooling: 'mean', normalize: true });
+      const vector = Array.from(output.data);
+      endTimer({ status: 'success' });
+      ragEmbeddingCallsTotal.inc({ status: 'success' });
+      return vector;
+    } catch (error: unknown) {
+      logger.warn(
+        { err: error, model: this.localEmbeddingModel },
+        'Local ONNX embedding failed. Falling back to deterministic embedding.'
+      );
+      endTimer({ status: 'fallback_error' });
+      ragEmbeddingCallsTotal.inc({ status: 'fallback_error' });
+      return this.generateDeterministicEmbedding(text);
+    }
+  }
+
   /**
    * Generates a 768-dimensional normalized embedding vector for the input text.
    */
   public async getEmbedding(text: string): Promise<number[]> {
     if (!text || text.trim().length === 0) {
       return new Array<number>(EMBEDDING_DIMENSION).fill(0);
+    }
+
+    if (this.embeddingProvider === 'local') {
+      return this.getLocalEmbedding(text);
     }
 
     if (!this.isLiveKeyConfigured()) {
@@ -105,10 +168,16 @@ export class GeminiEmbeddingService {
         const isRetryable = statusCode === 429 || statusCode >= 500;
 
         if (isRetryable && attempt < this.maxRetries) {
-          const delayMs = calculateBackoffWithJitter(attempt, retryPolicy);
+          let delayMs: number;
+          if (statusCode === 429) {
+            const rateLimitBody = await response.text().catch(() => '');
+            delayMs = this.parseRateLimitDelayMs(rateLimitBody);
+          } else {
+            delayMs = calculateBackoffWithJitter(attempt, retryPolicy);
+          }
           logger.warn(
             { statusCode, attempt: attempt + 1, maxRetries: this.maxRetries, delayMs },
-            'Gemini embedContent returned transient error. Scheduling retry with backoff.'
+            'Gemini embedContent returned transient error. Scheduling retry.'
           );
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           attempt++;
@@ -144,6 +213,22 @@ export class GeminiEmbeddingService {
     endTimer({ status: 'fallback_error' });
     ragEmbeddingCallsTotal.inc({ status: 'fallback_error' });
     return this.generateDeterministicEmbedding(text);
+  }
+
+  /**
+   * Parses Gemini's RetryInfo.retryDelay (e.g. "39s") on HTTP 429 with a 2s safety buffer,
+   * falling back to the configured rateLimitDelayMs (55s default, since gemini-embedding-001
+   * Free Tier enforces a 30k tokens/min window and typically requests a ~39-50s wait).
+   */
+  private parseRateLimitDelayMs(errorBody: string): number {
+    const match = errorBody.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+    if (match) {
+      const seconds = parseFloat(match[1]);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        return Math.ceil((seconds + 2) * 1000);
+      }
+    }
+    return this.rateLimitDelayMs;
   }
 
   /**

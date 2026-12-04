@@ -103,7 +103,7 @@ const ELIGIBLE_FUNDS_DATA: EligibleFundSeedData[] = [
   // 4. Aggressive (Flexi Cap, Large & Mid Cap, Mid Cap)
   {
     fundName: 'Parag Parikh Flexi Cap Fund - Direct Plan - Growth',
-    isin: 'INF879O01018',
+    isin: 'INF879O01019',
     fundSubCategory: 'Flexi Cap',
     assetClass: 'Equity',
     instrumentType: 'Mutual Fund',

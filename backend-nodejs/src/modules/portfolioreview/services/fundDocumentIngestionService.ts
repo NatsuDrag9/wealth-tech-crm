@@ -45,8 +45,9 @@ export class FundDocumentIngestionService {
 
   /**
    * Scans and ingests all regulatory document corpora found in assets/rag-sources.
+   * Optionally restricts ingestion to specific subfolder names (e.g. ['expenses', 'riskometer']).
    */
-  public async ingestAllSources(): Promise<IngestionSummaryDto> {
+  public async ingestAllSources(folders?: string[]): Promise<IngestionSummaryDto> {
     const startTime = Date.now();
     const sourcesDir = this.resolveSourcesDirectory();
 
@@ -64,12 +65,16 @@ export class FundDocumentIngestionService {
 
     logger.info({ sourcesDir }, 'Starting full RAG mutual fund corpus ingestion...');
 
-    const subDirs: Array<{ folder: string; type: DocumentType }> = [
+    const allSubDirs: Array<{ folder: string; type: DocumentType }> = [
       { folder: 'factsheets', type: 'FACTSHEET' },
       { folder: 'sids', type: 'SID' },
       { folder: 'riskometer', type: 'RISKOMETER' },
       { folder: 'expenses', type: 'EXPENSE_DISCLOSURE' },
     ];
+    const subDirs =
+      folders && folders.length > 0
+        ? allSubDirs.filter((d) => folders.includes(d.folder))
+        : allSubDirs;
 
     let totalDocs = 0;
     let totalChunks = 0;
@@ -127,20 +132,14 @@ export class FundDocumentIngestionService {
     const fileName = typeof fileSource === 'string' ? path.basename(fileSource) : sourceFileName;
     logger.info({ isin: meta.isin, documentType: meta.documentType, file: fileName }, 'Ingesting document...');
 
-    // 1. Enforce strict idempotency: delete previous embeddings for this (isin, documentType)
-    await FundDocumentEmbedding.deleteMany({
-      isin: meta.isin,
-      documentType: meta.documentType,
-    });
-
-    // 2. Extract structured pages
+    // 1. Extract structured pages
     const pages = pdfDocumentParserService.extractPages(fileSource);
     if (pages.length === 0) {
       logger.warn({ file: fileName }, 'No text extracted from document; skipping chunking.');
       return 0;
     }
 
-    // 3. Segment into overlapping semantic chunks
+    // 2. Segment into overlapping semantic chunks
     const chunks = documentChunkingService.chunkDocumentPages(
       pages,
       fileName,
@@ -152,7 +151,7 @@ export class FundDocumentIngestionService {
       return 0;
     }
 
-    // 4. Generate embeddings and persist documents
+    // 3. Generate embeddings for all chunks in memory
     const documentsToInsert = [];
     for (const chunk of chunks) {
       const vector = await geminiEmbeddingService.getEmbedding(chunk.chunkText);
@@ -171,6 +170,12 @@ export class FundDocumentIngestionService {
       });
     }
 
+    // 4. Atomic Replace: purge prior chunks for this document and insert fresh chunks
+    await FundDocumentEmbedding.deleteMany({
+      isin: meta.isin,
+      documentType: meta.documentType,
+    });
+
     await FundDocumentEmbedding.insertMany(documentsToInsert);
     logger.info(
       { isin: meta.isin, documentType: meta.documentType, chunks: documentsToInsert.length },
@@ -183,16 +188,7 @@ export class FundDocumentIngestionService {
   private inferMetadataFromFilename(fileName: string, type: DocumentType): FileIngestionMeta {
     const base = fileName.toUpperCase();
 
-    // Default canonical metadata for wealth-tech mutual funds
-    if (base.includes('FLEXI') || base.includes('PPFAS') || base.includes('PARAG')) {
-      return {
-        isin: 'INF879O01019',
-        schemeName: 'Parag Parikh Flexi Cap Fund',
-        category: ScoreCategoryCode.AGGRESSIVE,
-        documentType: type,
-        assetClass: 'EQUITY',
-      };
-    }
+    // Check specific scheme keywords before the generic PPFAS/PARAG fallback
     if (base.includes('CONSERVATIVE') || base.includes('HYBRID')) {
       return {
         isin: 'INF879O01027',
@@ -206,6 +202,42 @@ export class FundDocumentIngestionService {
       return {
         isin: 'INF879O01035',
         schemeName: 'Parag Parikh ELSS Tax Saver Fund',
+        category: ScoreCategoryCode.AGGRESSIVE,
+        documentType: type,
+        assetClass: 'EQUITY',
+      };
+    }
+    if (base.includes('LIQUID')) {
+      return {
+        isin: 'INF879O01043',
+        schemeName: 'Parag Parikh Liquid Fund',
+        category: ScoreCategoryCode.VERY_CONSERVATIVE,
+        documentType: type,
+        assetClass: 'DEBT',
+      };
+    }
+    if (base.includes('ARBITRAGE')) {
+      return {
+        isin: 'INF879O01050',
+        schemeName: 'Parag Parikh Arbitrage Fund',
+        category: ScoreCategoryCode.CONSERVATIVE,
+        documentType: type,
+        assetClass: 'HYBRID',
+      };
+    }
+    if (base.includes('DYNAMIC')) {
+      return {
+        isin: 'INF879O01068',
+        schemeName: 'Parag Parikh Dynamic Asset Allocation Fund',
+        category: ScoreCategoryCode.MODERATE,
+        documentType: type,
+        assetClass: 'HYBRID',
+      };
+    }
+    if (base.includes('FLEXI') || base.includes('PPFAS') || base.includes('PARAG')) {
+      return {
+        isin: 'INF879O01019',
+        schemeName: 'Parag Parikh Flexi Cap Fund',
         category: ScoreCategoryCode.AGGRESSIVE,
         documentType: type,
         assetClass: 'EQUITY',

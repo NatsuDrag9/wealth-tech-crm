@@ -4,6 +4,8 @@ import path from 'path';
 // Load environment variables from backend-nodejs/.env
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+const embeddingProvider = (process.env.EMBEDDING_PROVIDER || 'local').toLowerCase();
+
 export const config = {
   port: parseInt(process.env.PORT || '5000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -36,10 +38,17 @@ export const config = {
     requestTimeoutMs: parseInt(process.env.GEMINI_REQUEST_TIMEOUT_MS || '30000', 10),
     maxRetries: parseInt(process.env.GEMINI_MAX_RETRIES || '3', 10),
     baseDelayMs: parseInt(process.env.GEMINI_BASE_DELAY_MS || '500', 10),
+    // Gemini Free Tier (gemini-embedding-001) enforces a 30,000 tokens/min quota and returns a ~39-50s
+    // RetryInfo delay on HTTP 429; 55s default lets the 1-minute sliding window reset cleanly.
+    embeddingRateLimitDelayMs: parseInt(process.env.GEMINI_EMBEDDING_RATE_LIMIT_DELAY_MS || '55000', 10),
+    embeddingProvider,
+    localEmbeddingModel: process.env.LOCAL_EMBEDDING_MODEL || 'Xenova/bge-base-en-v1.5',
   },
   rag: {
     topK: parseInt(process.env.RAG_TOP_K || '5', 10),
-    similarityThreshold: parseFloat(process.env.RAG_SIMILARITY_THRESHOLD || '0.65'),
+    similarityThreshold: parseFloat(
+      process.env.RAG_SIMILARITY_THRESHOLD || (embeddingProvider === 'local' ? '0.45' : '0.65')
+    ),
     maxHistoryTurns: parseInt(process.env.RAG_MAX_HISTORY_TURNS || '3', 10),
     sourcesPath: process.env.RAG_SOURCES_PATH || '../assets/rag-sources',
   },
