@@ -6,6 +6,24 @@
   flex-direction: column;
   gap: $spacing-4;
 
+  .single-select-dropdown {
+    &__label {
+      color: $black;
+    }
+
+    &__value {
+      color: $black;
+    }
+
+    &__item {
+      color: $black;
+
+      span {
+        color: $black;
+      }
+    }
+  }
+
   &__footer-actions {
     display: flex;
     gap: $spacing-3;
@@ -13,3 +31,4 @@
     justify-content: flex-end;
   }
 }
+

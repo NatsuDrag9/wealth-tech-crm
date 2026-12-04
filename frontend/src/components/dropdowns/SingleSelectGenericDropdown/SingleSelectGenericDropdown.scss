@@ -101,23 +101,35 @@
   &__item {
     padding: $spacing-2 $spacing-3;
     font-size: $font-size-sm;
-    color: $neutral-700;
+    color: $black;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: space-between;
     transition: background-color 0.15s ease;
 
+    span {
+      color: $black;
+    }
+
     &:hover,
     &--highlighted {
       background-color: $primary-light;
-      color: $primary;
+      color: $black;
+
+      span {
+        color: $black;
+      }
     }
 
     &--selected {
       background-color: $primary-light;
-      color: $primary;
+      color: $black;
       font-weight: 600;
+
+      span {
+        color: $black;
+      }
     }
   }
 

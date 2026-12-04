@@ -9,7 +9,7 @@ import * as yup from 'yup';
 import { Drawer } from '../Drawer/Drawer';
 import { FormInput, SingleSelectDropdown } from '@/components/form-inputs';
 import { MainButton } from '@/components/buttons';
-import type { DropdownType } from '@/types/genericTypes';
+import { type DropdownType, transformDropdownBackendToFrontend } from '@/types/genericTypes';
 import {
   useCreateUserMutation,
   useUpdateUserMutation,
@@ -119,26 +119,17 @@ export function UserDrawer({
   );
 
   const groupDropdownOptions = useMemo<DropdownType[]>(
-    () => groupOptions.map((opt) => ({
-      displayName: opt.display_name,
-      value: String(opt.value),
-    })),
+    () => groupOptions.map((opt) => transformDropdownBackendToFrontend(opt)),
     [groupOptions],
   );
 
   const roleDropdownOptions = useMemo<DropdownType[]>(
-    () => roleOptions.map((opt) => ({
-      displayName: opt.display_name,
-      value: String(opt.value),
-    })),
+    () => roleOptions.map((opt) => transformDropdownBackendToFrontend(opt)),
     [roleOptions],
   );
 
   const managerDropdownOptions = useMemo<DropdownType[]>(
-    () => managerOptions.map((opt) => ({
-      displayName: opt.display_name,
-      value: String(opt.value),
-    })),
+    () => managerOptions.map((opt) => transformDropdownBackendToFrontend(opt)),
     [managerOptions],
   );
 
