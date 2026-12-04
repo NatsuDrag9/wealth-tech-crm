@@ -1,9 +1,11 @@
+import mongoose from 'mongoose';
 import { config } from '../../../config/environment';
 import { logger } from '../../../common/utils/logger';
 import { ragRetrievalDurationSeconds, ragSimilarityScore } from '../../../common/metrics/metrics';
 import { geminiEmbeddingService } from '../../../common/services/geminiEmbeddingService';
 import { EligibleFund } from '../models/EligibleFund';
 import { FundDocumentEmbedding, IFundDocumentEmbedding } from '../models/FundDocumentEmbedding';
+import { PortfolioReview } from '../models/PortfolioReview';
 import { RiskAssessment } from '../../riskappetite/models/RiskAssessment';
 import { AssessmentStatus } from '../../riskappetite/enums/riskEnums';
 import {
@@ -158,6 +160,19 @@ export class RagRetrievalService {
     }
 
     if (request.clientId) {
+      const heldIsins: string[] = [];
+      if (mongoose.Types.ObjectId.isValid(request.clientId)) {
+        const latestReview = await PortfolioReview.findOne({
+          client: request.clientId,
+          'entries.0': { $exists: true },
+        }).sort({ createdAt: -1 });
+        if (latestReview) {
+          for (const entry of latestReview.entries) {
+            if (entry.isin) heldIsins.push(entry.isin.toUpperCase());
+          }
+        }
+      }
+
       const assessment = await RiskAssessment.findOne({
         client: request.clientId,
         status: AssessmentStatus.COMPLETED,
@@ -169,7 +184,14 @@ export class RagRetrievalService {
           isActive: true,
         }).select('isin');
         const isins = funds.map((f) => f.isin).filter((isin): isin is string => Boolean(isin));
-        if (isins.length > 0) return isins;
+        const combined = Array.from(new Set([...heldIsins, ...isins]));
+        if (combined.length > 0) return combined;
+      }
+
+      if (heldIsins.length > 0) {
+        const allFunds = await EligibleFund.find({ isActive: true }).select('isin');
+        const masterIsins = allFunds.map((f) => f.isin).filter((isin): isin is string => Boolean(isin));
+        return Array.from(new Set([...heldIsins, ...masterIsins]));
       }
     }
 

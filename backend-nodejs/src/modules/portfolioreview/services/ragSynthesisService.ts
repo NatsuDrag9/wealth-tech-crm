@@ -7,6 +7,7 @@ import { piiProtectionGateway, ClientIdentityContext } from '../../../common/ser
 import { geminiGenerationService, GeminiGenerationService } from '../../../common/services/geminiGenerationService';
 import { Client } from '../../customer/models/Client';
 import { ClientProfile } from '../../customer/models/ClientProfile';
+import { PortfolioReview } from '../models/PortfolioReview';
 import { RagConversationTurn, IRagConversationTurn } from '../models/RagConversationTurn';
 import { ragRetrievalService } from './ragRetrievalService';
 import { ragQueryRefinerService } from './ragQueryRefinerService';
@@ -145,8 +146,14 @@ export class RagSynthesisService {
       }
     }
 
-    // 4. Defensive Degradation if Evidence Remains Insufficient
-    if (!retrievalResponse.isSufficient || retrievalResponse.evidenceChunks.length === 0) {
+    // 4. Fetch Structured Client Portfolio Context (PII-tokenized, never vectorized)
+    const portfolioChunk = await this.buildPiiSafePortfolioChunk(request.clientId, clientContext);
+    const combinedEvidence: RetrievedEvidenceChunkDto[] = portfolioChunk
+      ? [portfolioChunk, ...retrievalResponse.evidenceChunks]
+      : retrievalResponse.evidenceChunks;
+
+    // 5. Defensive Degradation if Neither PDF Evidence Nor Client Portfolio Exists
+    if ((!retrievalResponse.isSufficient || retrievalResponse.evidenceChunks.length === 0) && !portfolioChunk) {
       ragSynthesisTotal.inc({ grounded: 'false' });
       const totalLatency = Date.now() - totalStartTime;
 
@@ -180,17 +187,17 @@ export class RagSynthesisService {
 
     // 5. Grounded Context Assembly (Evidence + Window Buffer History)
     const systemInstruction = `You are an expert SEBI-compliant Wealth Management Copilot for financial advisors.
-Your task is to answer the user's investment query using EXCLUSIVELY the provided Grounded Evidence.
+Your task is to answer the user's investment or client portfolio query using EXCLUSIVELY the provided Grounded Evidence (which may include official mutual fund disclosures and/or CLIENT_PORTFOLIO holding records).
 Rules:
-1. Every financial figure, expense ratio, asset allocation percentage, and risk evaluation MUST have an inline source citation tag matching its Source block (e.g. [Source 1], [Source 2]).
+1. Every financial figure, expense ratio, holding unit count, invested/current value, gain/loss, asset allocation percentage, and risk evaluation MUST have an inline source citation tag matching its Source block (e.g. [Source 1], [Source 2]).
 2. NEVER extrapolate, assume, or invent statistics not explicitly stated in the evidence.
-3. If the evidence does not fully disclose an answer to a specific sub-question, explicitly state that official disclosures do not mention it.
+3. If the evidence does not fully disclose an answer to a specific sub-question, explicitly state that the provided records do not mention it.
 4. Keep the tone professional, objective, and compliant with financial advisory standards.
 5. When conversation history is provided, use it to resolve contextual follow-up references accurately.`;
 
     const groundedPrompt = this.assembleGroundedPrompt(
       tokenizedQuery.sanitizedText,
-      retrievalResponse.evidenceChunks,
+      combinedEvidence,
       historyWindow
     );
 
@@ -221,7 +228,7 @@ Rules:
     );
 
     // 10. Format Citations List
-    const citations = this.extractCitations(retrievalResponse.evidenceChunks);
+    const citations = this.extractCitations(combinedEvidence);
     const totalLatencyMs = Date.now() - totalStartTime;
 
     const groundingStatus = isGrounded
@@ -237,12 +244,62 @@ Rules:
       queryWasRefined,
       ragSimilarityScore: retrievalResponse.ragSimilarityScore,
       citations,
-      evidenceChunks: retrievalResponse.evidenceChunks,
+      evidenceChunks: combinedEvidence,
       retrievalLatencyMs,
       synthesisLatencyMs,
       totalLatencyMs,
       groundingStatus,
     };
+  }
+
+  private async buildPiiSafePortfolioChunk(
+    clientId?: string,
+    clientContext?: ClientIdentityContext
+  ): Promise<RetrievedEvidenceChunkDto | null> {
+    if (!clientId || !mongoose.Types.ObjectId.isValid(clientId)) {
+      return null;
+    }
+
+    try {
+      const review = await PortfolioReview.findOne({
+        client: clientId,
+        'entries.0': { $exists: true },
+      }).sort({ createdAt: -1 });
+
+      if (!review) {
+        return null;
+      }
+
+      const lines = [
+        `Client Portfolio Summary (Status: ${review.status}):`,
+        `- Total Invested: INR ${review.totalInvested.toLocaleString('en-IN')}`,
+        `- Total Current Value: INR ${review.totalCurrentValue.toLocaleString('en-IN')}`,
+        `- Total Gain/Loss: INR ${review.totalGain.toLocaleString('en-IN')} (${review.gainPercentage}%)`,
+        `- Overall CAGR: ${review.cagr}%`,
+        `Holdings (${review.entries.length} schemes):`,
+        ...review.entries.map(
+          (e, idx) =>
+            `${idx + 1}. ${e.fundName} (ISIN: ${e.isin}) | Units: ${e.units} | Purchase NAV: INR ${e.purchaseNav} | Current NAV: INR ${e.currentNav} | Invested: INR ${e.investedAmount.toLocaleString('en-IN')} | Current Value: INR ${e.currentValue.toLocaleString('en-IN')} | Gain: INR ${e.gain.toLocaleString('en-IN')} | Abs Return: ${e.absReturnPct}% | CAGR: ${e.cagrPct}% | Holding Days: ${e.holdingDays} | Action: ${e.action}`
+        ),
+      ];
+
+      // Defense-in-depth: tokenize any accidental PII in portfolio text before LLM ingestion
+      const sanitized = piiProtectionGateway.tokenize(lines.join('\n'), clientContext);
+
+      return {
+        id: review._id.toString(),
+        isin: 'PORTFOLIO',
+        fundName: 'Client Portfolio Holdings (Structured DB)',
+        documentType: 'CLIENT_PORTFOLIO',
+        chunkIndex: 0,
+        chunkText: sanitized.sanitizedText,
+        similarityScore: 1.0,
+        createdAt: review.createdAt ? new Date(review.createdAt).toISOString() : undefined,
+      };
+    } catch (err: unknown) {
+      logger.warn({ err, clientId }, 'Failed to load structured client portfolio context for RAG');
+      return null;
+    }
   }
 
   private async persistTurn(
