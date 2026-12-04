@@ -17,6 +17,7 @@ import {
   uploadMasterFunds,
   downloadMasterFundsTemplate,
   uploadEcasStatement,
+  generateSampleEcasPdf,
   getEcasDownloadUrl,
   getRecommendationDownloadUrl,
 } from '../controllers/portfolioController';
@@ -67,6 +68,12 @@ router.post(
   idempotencyMiddleware(),
   upload.single('file'),
   uploadEcasStatement
+);
+
+router.get(
+  '/portfolio-reviews/ecas/generate-sample',
+  requirePermission('portfolioreview:read'),
+  generateSampleEcasPdf
 );
 
 router.get(

@@ -6,6 +6,7 @@ import { AppError } from '../../../common/utils/AppError';
 import { logger } from '../../../common/utils/logger';
 import { portfolioReviewService } from '../services/portfolioReviewService';
 import { eligibleFundExcelService } from '../services/eligibleFundExcelService';
+import { ecasSamplePdfService } from '../services/ecasSamplePdfService';
 import { s3Service } from '../../../common/services/s3Service';
 import { RecommendationFlowType } from '../enums/portfolioEnums';
 
@@ -187,7 +188,17 @@ export const uploadMasterFunds = asyncHandler(async (req: Request, res: Response
   }
 
   const result = await eligibleFundExcelService.processUpload(req.file.buffer, filename);
-  return res.status(200).json(result);
+  const statusCode = result.status === 'PROCESSING' ? 202 : 200;
+  return res.status(statusCode).json(result);
+});
+
+// GET /portfolio-reviews/ecas/generate-sample
+export const generateSampleEcasPdf = asyncHandler(async (_req: Request, res: Response) => {
+  const { buffer, filename } = await ecasSamplePdfService.generateSampleEcasPdf();
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  return res.status(200).send(buffer);
 });
 
 // GET /admin/master-funds/template and GET /eligible-funds/template (persisted to S3)
@@ -245,7 +256,17 @@ export const uploadEcasStatement = asyncHandler(async (req: Request, res: Respon
     contentType: req.file.mimetype,
   });
 
-  return res.status(200).json(result);
+  const statusCode = result.status === 'PROCESSING' ? 202 : 200;
+  return res.status(statusCode).json(result);
+});
+
+// GET /portfolio-reviews/ecas/generate-sample
+export const generateSampleEcasPdf = asyncHandler(async (_req: Request, res: Response) => {
+  const { buffer, filename } = await ecasSamplePdfService.generateSampleEcasPdf();
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  return res.status(200).send(buffer);
 });
 
 // GET /portfolio-reviews/:id/ecas-url

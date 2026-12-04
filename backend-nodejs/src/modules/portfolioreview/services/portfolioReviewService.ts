@@ -11,6 +11,7 @@ import { Client } from "../../customer/models/Client";
 import { RiskAssessment } from "../../riskappetite/models/RiskAssessment";
 import { portfolioPdfService } from "./portfolioPdfService";
 import { s3Service } from "../../../common/services/s3Service";
+import { ecasParserService } from "./ecasParserService";
 
 export class PortfolioReviewService {
     // Mappers                                                     
@@ -76,7 +77,7 @@ export class PortfolioReviewService {
     private async mapToRecommendationResponse(
         pr: IPortfolioRecommendation
     ): Promise<PortfolioRecommendationResponseDto> {
-        let generatedDocumentUrl = pr.generatedDocumentUrl || null;
+        let generatedDocumentUrl: string | null = null;
         if (pr.documentS3Key) {
             try {
                 generatedDocumentUrl = await s3Service.getPresignedDownloadUrl(pr.documentS3Key);
@@ -256,7 +257,8 @@ export class PortfolioReviewService {
     }
 
     /**
-     * Uploads an eCAS statement directly to AWS S3 / LocalStack and returns a pre-signed download URL.
+     * Uploads an eCAS statement to S3/LocalStack, creates a PENDING PortfolioReview when clientId
+     * is provided, and runs eCAS parsing + per-client portfolio embedding asynchronously in the background.
      */
     async uploadEcasStatement(params: {
         buffer: Buffer;
@@ -264,6 +266,13 @@ export class PortfolioReviewService {
         clientId?: string;
         contentType?: string;
     }): Promise<EcasUploadResponseDto> {
+        if (params.clientId) {
+            const client = await Client.findById(params.clientId);
+            if (!client) {
+                throw new AppError('Client not found', 404);
+            }
+        }
+
         const safeFilename = params.originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
         const clientPrefix = params.clientId || 'common';
         const s3Key = `ecas/${clientPrefix}/${Date.now()}_${safeFilename}`;
@@ -281,16 +290,100 @@ export class PortfolioReviewService {
             logger.warn({ error: msg, s3Key }, 'S3 upload failed for eCAS statement. Continuing.');
         }
 
-        logger.info({ s3Key, clientId: params.clientId }, 'eCAS statement uploaded successfully to S3');
+        let portfolioReviewId: string | null = null;
+
+        if (params.clientId) {
+            const pendingReview = await PortfolioReview.create({
+                client: new Types.ObjectId(params.clientId),
+                status: ReviewStatus.PENDING,
+                totalInvested: 0,
+                totalCurrentValue: 0,
+                totalGain: 0,
+                gainPercentage: 0,
+                cagr: 0,
+                note: `eCAS uploaded (${params.originalFilename}). Parsing holdings and indexing embeddings...`,
+                ecasFileKey: s3Key,
+                entries: [],
+            });
+            portfolioReviewId = pendingReview._id.toString();
+
+            const reviewIdStr = pendingReview._id.toString();
+            const clientIdStr = params.clientId;
+            setImmediate(() => {
+                void this.processEcasReviewAsync(
+                    reviewIdStr,
+                    clientIdStr,
+                    params.buffer,
+                    params.originalFilename
+                );
+            });
+        }
+
+        logger.info(
+            { s3Key, clientId: params.clientId, portfolioReviewId },
+            'eCAS statement uploaded; background parsing & embedding scheduled'
+        );
 
         return {
-            status: 'SUCCESS',
-            message: 'eCAS statement file successfully uploaded to S3',
+            status: params.clientId ? 'PROCESSING' : 'SUCCESS',
+            message: params.clientId
+                ? 'eCAS uploaded. Parsing fund holdings and generating portfolio embeddings in the background.'
+                : 'eCAS statement file successfully uploaded to S3',
             clientId: params.clientId || null,
             filename: params.originalFilename,
             s3Key,
             fileUrl: presignedUrl,
+            portfolioReviewId,
         };
+    }
+
+    private async processEcasReviewAsync(
+        reviewId: string,
+        clientId: string,
+        buffer: Buffer,
+        originalFilename: string
+    ): Promise<void> {
+        try {
+            const parsed = ecasParserService.parse(buffer);
+
+            if (parsed.entries.length === 0) {
+                await PortfolioReview.findByIdAndUpdate(reviewId, {
+                    status: ReviewStatus.FAILED,
+                    note: `No mutual fund ISIN holdings could be parsed from ${originalFilename}.`,
+                });
+                logger.warn({ reviewId, clientId, originalFilename }, 'Async eCAS parsing found 0 holdings');
+                return;
+            }
+
+            const updatedReview = await PortfolioReview.findByIdAndUpdate(
+                reviewId,
+                {
+                    status: ReviewStatus.COMPLETED,
+                    totalInvested: parsed.totalInvested,
+                    totalCurrentValue: parsed.totalCurrentValue,
+                    totalGain: parsed.totalGain,
+                    gainPercentage: parsed.gainPercentage,
+                    cagr: parsed.cagr,
+                    note: `Parsed ${parsed.entries.length} mutual fund holdings from eCAS (${originalFilename})`,
+                    entries: parsed.entries,
+                },
+                { new: true }
+            );
+
+            if (updatedReview) {
+                logger.info(
+                    { reviewId, clientId, entriesCount: parsed.entries.length },
+                    'Async eCAS parsing and portfolio persistence completed'
+                );
+            }
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            logger.error({ err: error, reviewId, clientId }, 'Async eCAS processing failed');
+            await PortfolioReview.findByIdAndUpdate(reviewId, {
+                status: ReviewStatus.FAILED,
+                note: `eCAS processing failed: ${msg}`,
+            }).catch(() => undefined);
+        }
     }
 
     /**
@@ -467,15 +560,14 @@ export class PortfolioReviewService {
             const rec = await PortfolioRecommendation.findById(recommendationId).populate('funds.eligibleFund');
             if (!rec) return;
 
-            if (rec.status === RecommendationStatus.PDF_GENERATED && rec.generatedDocumentUrl) {
+            if (rec.status === RecommendationStatus.PDF_GENERATED && rec.documentS3Key) {
                 return;
             }
 
-            const { s3Key, presignedUrl } = await portfolioPdfService.generateRecommendationPdf(rec);
+            const { s3Key } = await portfolioPdfService.generateRecommendationPdf(rec);
 
             rec.status = RecommendationStatus.PDF_GENERATED;
             rec.documentS3Key = s3Key;
-            rec.generatedDocumentUrl = presignedUrl;
             await rec.save();
 
             logger.info(

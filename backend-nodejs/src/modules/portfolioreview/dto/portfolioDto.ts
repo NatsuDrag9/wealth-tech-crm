@@ -69,6 +69,9 @@ export interface EcasUploadResponseDto {
     filename: string;
     s3Key: string;
     fileUrl: string | null;
+    portfolioReviewId?: string | null;
+    entriesCount?: number;
+    embeddingsCount?: number;
 }
 
 // Recommendation Proposal DTOs
