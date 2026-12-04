@@ -42,10 +42,16 @@ export class RiskAssessmentTool implements AgentTool {
         };
       }
 
+      const rawCategory = assessment.scoreCategory as unknown as string | { code?: string };
+      const resolvedCategory =
+        typeof rawCategory === 'string'
+          ? rawCategory.toLowerCase()
+          : String(rawCategory?.code || ScoreCategoryCode.MODERATE).toLowerCase();
+
       return {
         assessed: true,
         assessmentId: assessment._id.toString(),
-        scoreCategory: assessment.scoreCategory,
+        scoreCategory: resolvedCategory,
         totalScore: assessment.totalScore,
         status: assessment.status,
         assessedDate: assessment.updatedAt ? new Date(assessment.updatedAt).toISOString() : new Date().toISOString(),

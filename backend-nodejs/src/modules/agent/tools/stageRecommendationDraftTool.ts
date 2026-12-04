@@ -21,6 +21,19 @@ export class StageRecommendationDraftTool implements AgentTool {
         type: 'ARRAY',
         description:
           'List of proposed fund allocation objects containing eligibleFundId, fundName, isin, amount, replacesEntryId, and rationale',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            eligibleFundId: { type: 'STRING', description: 'MongoDB ObjectId of the eligible fund' },
+            fundName: { type: 'STRING', description: 'Full mutual fund scheme name' },
+            isin: { type: 'STRING', description: '12-character ISIN code' },
+            scoreCategory: { type: 'STRING', description: 'Risk category code (e.g. CONSERVATIVE, MODERATE, AGGRESSIVE)' },
+            amount: { type: 'NUMBER', description: 'Allocation amount in INR' },
+            replacesEntryId: { type: 'STRING', description: 'Optional holding entry ID being replaced' },
+            rationale: { type: 'STRING', description: 'Grounded suitability rationale with citation' },
+          },
+          required: ['eligibleFundId', 'fundName', 'amount'],
+        },
       },
     },
     required: ['allocations', 'executiveSummary'],

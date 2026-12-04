@@ -32,7 +32,7 @@ export class FundResearchRagTool implements AgentTool {
     context: AgentContext
   ): Promise<Record<string, unknown>> {
     const query = String(args.query || 'mutual fund factsheet and scheme information');
-    const scoreCategory = args.scoreCategory ? String(args.scoreCategory) : undefined;
+    const scoreCategory = args.scoreCategory ? String(args.scoreCategory).toLowerCase() : undefined;
     const topK = typeof args.topK === 'number' ? args.topK : 5;
 
     try {

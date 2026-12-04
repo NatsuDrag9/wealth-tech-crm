@@ -219,7 +219,7 @@ Follow this sequence:
       } else if (m instanceof AIMessage) {
         return { role: 'model', parts: [{ text: (m.content as string) || '' }] };
       } else {
-        return { role: 'function', parts: [{ text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) }] };
+        return { role: 'user', parts: [{ text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) }] };
       }
     });
 
@@ -234,25 +234,11 @@ Follow this sequence:
         },
       };
 
-      const endpoint = `${config.gemini.apiBaseUrl}/${config.gemini.generationModel}:generateContent?key=${config.gemini.apiKey}`;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), config.gemini.requestTimeoutMs);
+      const modelsToTry = Array.from(
+        new Set([config.gemini.generationModel, ...config.gemini.fallbackModels].filter(Boolean))
+      );
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        logger.warn({ status: response.status }, 'Live Gemini API call failed in LangGraph agent node, falling back to framework transition');
-        return this.executeFrameworkReasoning(state, context);
-      }
-
-      const data = (await response.json()) as {
+      let data: {
         candidates?: Array<{
           content?: {
             parts?: Array<{
@@ -261,7 +247,42 @@ Follow this sequence:
             }>;
           };
         }>;
-      };
+      } | null = null;
+
+      for (const modelName of modelsToTry) {
+        const endpoint = `${config.gemini.apiBaseUrl}/${modelName}:generateContent?key=${config.gemini.apiKey}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), config.gemini.requestTimeoutMs);
+
+        try {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+          clearTimeout(timeoutId);
+
+          if (response.ok) {
+            data = (await response.json()) as NonNullable<typeof data>;
+            break;
+          }
+
+          const errText = await response.text().catch(() => '');
+          logger.warn(
+            { model: modelName, status: response.status, errText: errText.slice(0, 200) },
+            'Gemini API call failed in LangGraph agent node'
+          );
+        } catch (fetchErr: unknown) {
+          clearTimeout(timeoutId);
+          logger.warn({ model: modelName, err: fetchErr }, 'Network error in LangGraph agent node');
+        }
+      }
+
+      if (!data) {
+        logger.warn('All Gemini models failed in LangGraph agent node, falling back to framework transition');
+        return this.executeFrameworkReasoning(state, context);
+      }
 
       const parts = data.candidates?.[0]?.content?.parts || [];
       const functionCallPart = parts.find((p) => p.functionCall);
