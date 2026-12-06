@@ -292,61 +292,73 @@ public class GeminiGenerationService {
             return generateLocalToolsFallback(contents, functionDeclarations);
         }
 
-        try {
-            String endpoint = String.format("%s/%s:generateContent?key=%s", apiBaseUrl, generationModel, apiKey);
-
-            Map<String, Object> systemPart = Map.of("text", systemInstruction);
-            Map<String, Object> systemInstructionNode = Map.of("parts", List.of(systemPart));
-
-            Map<String, Object> toolsNode = Map.of("functionDeclarations", functionDeclarations);
-
-            Map<String, Object> generationConfig = new HashMap<>();
-            generationConfig.put("temperature", defaultTemperature);
-            generationConfig.put("maxOutputTokens", 2048);
-            if (generationModel != null && (generationModel.contains("3.") || generationModel.contains("2.5"))) {
-                generationConfig.put("thinkingConfig", Map.of("thinkingBudget", 0));
+        List<String> modelsToTry = new java.util.ArrayList<>();
+        if (generationModel != null && !generationModel.isBlank()) {
+            modelsToTry.add(generationModel);
+        }
+        for (String fb : FALLBACK_MODEL_CASCADE) {
+            if (!modelsToTry.contains(fb)) {
+                modelsToTry.add(fb);
             }
-
-            Map<String, Object> requestBody = Map.of(
-                    "systemInstruction", systemInstructionNode,
-                    "contents", contents,
-                    "tools", List.of(toolsNode),
-                    "generationConfig", generationConfig
-            );
-
-            String jsonPayload = objectMapper.writeValueAsString(requestBody);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .header("Content-Type", "application/json")
-                    .timeout(Duration.ofMillis(resilienceProperties.getGemini().getRequestTimeoutMs()))
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-
-            if (response.statusCode() == 200) {
-                JsonNode root = objectMapper.readTree(response.body());
-                JsonNode candidatePart = root.path("candidates").path(0).path("content").path("parts").path(0);
-
-                if (candidatePart.has("functionCall")) {
-                    JsonNode callNode = candidatePart.path("functionCall");
-                    String toolName = callNode.path("name").asText();
-                    Map<String, Object> args = objectMapper.convertValue(callNode.path("args"), Map.class);
-                    var toolCall = new com.wealthtech.crm.infrastructure.ai.dto.GeminiToolCallResponse.ToolCall(toolName, args);
-                    return new com.wealthtech.crm.infrastructure.ai.dto.GeminiToolCallResponse(null, List.of(toolCall));
-                }
-
-                if (candidatePart.has("text")) {
-                    return new com.wealthtech.crm.infrastructure.ai.dto.GeminiToolCallResponse(candidatePart.path("text").asText().trim(), List.of());
-                }
-            } else {
-                log.warn("Gemini generateWithTools call failed with status: {}. Falling back to deterministic local tool plan.", response.statusCode());
-            }
-        } catch (Exception e) {
-            log.error("Exception in Gemini generateWithTools: {}. Using deterministic tool plan.", e.getMessage(), e);
         }
 
+        Map<String, Object> systemPart = Map.of("text", systemInstruction);
+        Map<String, Object> systemInstructionNode = Map.of("parts", List.of(systemPart));
+        Map<String, Object> toolsNode = Map.of("functionDeclarations", functionDeclarations);
+
+        for (String modelName : modelsToTry) {
+            try {
+                String endpoint = String.format("%s/%s:generateContent?key=%s", apiBaseUrl, modelName, apiKey);
+
+                Map<String, Object> generationConfig = new HashMap<>();
+                generationConfig.put("temperature", defaultTemperature);
+                generationConfig.put("maxOutputTokens", 2048);
+                if (modelName.contains("3.") || modelName.contains("2.5")) {
+                    generationConfig.put("thinkingConfig", Map.of("thinkingBudget", 0));
+                }
+
+                Map<String, Object> requestBody = Map.of(
+                        "systemInstruction", systemInstructionNode,
+                        "contents", contents,
+                        "tools", List.of(toolsNode),
+                        "generationConfig", generationConfig
+                );
+
+                String jsonPayload = objectMapper.writeValueAsString(requestBody);
+
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(endpoint))
+                        .header("Content-Type", "application/json")
+                        .timeout(Duration.ofMillis(resilienceProperties.getGemini().getRequestTimeoutMs()))
+                        .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8))
+                        .build();
+
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+                if (response.statusCode() == 200) {
+                    JsonNode root = objectMapper.readTree(response.body());
+                    JsonNode candidatePart = root.path("candidates").path(0).path("content").path("parts").path(0);
+
+                    if (candidatePart.has("functionCall")) {
+                        JsonNode callNode = candidatePart.path("functionCall");
+                        String toolName = callNode.path("name").asText();
+                        Map<String, Object> args = objectMapper.convertValue(callNode.path("args"), Map.class);
+                        var toolCall = new com.wealthtech.crm.infrastructure.ai.dto.GeminiToolCallResponse.ToolCall(toolName, args);
+                        return new com.wealthtech.crm.infrastructure.ai.dto.GeminiToolCallResponse(null, List.of(toolCall));
+                    }
+
+                    if (candidatePart.has("text")) {
+                        return new com.wealthtech.crm.infrastructure.ai.dto.GeminiToolCallResponse(candidatePart.path("text").asText().trim(), List.of());
+                    }
+                } else {
+                    log.warn("Gemini generateWithTools model '{}' failed with status: {}. Cascading...", modelName, response.statusCode());
+                }
+            } catch (Exception e) {
+                log.warn("Exception in Gemini generateWithTools for model '{}': {}. Cascading...", modelName, e.getMessage());
+            }
+        }
+
+        log.warn("All Gemini models in cascade failed for generateWithTools. Falling back to deterministic local tool plan.");
         return generateLocalToolsFallback(contents, functionDeclarations);
     }
 
