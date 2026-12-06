@@ -66,6 +66,7 @@ public class PortfolioReviewService {
     private final RaRepository raRepo;
     private final PortfolioPdfGeneratorService pdfGeneratorService;
     private final S3Service s3Service;
+    private final EcasParserService ecasParserService;
 
     // ==========================================
     // 1. MASTER FUND UNIVERSE & UTILITIES
@@ -347,6 +348,75 @@ public class PortfolioReviewService {
         generatePdfAsync(recommendationId);
 
         return mapToRecommendationResponse(recommendation);
+    }
+
+    // ==========================================
+    // 4. ASYNC eCAS STATEMENT INGESTION
+    // ==========================================
+
+    @Transactional
+    public Long initiateEcasReview(Long clientId, String s3Key, String originalFilename) {
+        if (clientId == null) {
+            return null;
+        }
+        PortfolioReview review = PortfolioReview.builder()
+                .clientId(clientId)
+                .status(ReviewStatus.PROCESSING)
+                .ecasFileKey(s3Key)
+                .note("eCAS uploaded: " + (originalFilename != null ? originalFilename : "statement.pdf"))
+                .totalInvested(BigDecimal.ZERO)
+                .totalCurrentValue(BigDecimal.ZERO)
+                .totalGain(BigDecimal.ZERO)
+                .gainPercentage(0.0)
+                .cagr(0.0)
+                .entries(new ArrayList<>())
+                .build();
+        PortfolioReview saved = reviewRepo.save(review);
+        return saved.getId();
+    }
+
+    @Async
+    @Transactional
+    public void processEcasAsync(Long reviewId, byte[] fileBytes) {
+        if (reviewId == null || fileBytes == null || fileBytes.length == 0) {
+            return;
+        }
+        PortfolioReview review = reviewRepo.findById(reviewId).orElse(null);
+        if (review == null) {
+            log.warn("Cannot process eCAS asynchronously: PortfolioReview {} not found", reviewId);
+            return;
+        }
+
+        try {
+            EcasParserService.ParsedEcasResult parsed = ecasParserService.parse(fileBytes);
+            List<PortfolioEntry> parsedEntries = parsed.entries();
+            review.getEntries().clear();
+            for (PortfolioEntry entry : parsedEntries) {
+                entry.setPortfolioReview(review);
+                review.getEntries().add(entry);
+            }
+            review.setTotalInvested(parsed.totalInvested());
+            review.setTotalCurrentValue(parsed.totalCurrentValue());
+            review.setTotalGain(parsed.totalGain());
+            review.setGainPercentage(parsed.gainPercentage());
+            review.setCagr(parsed.cagr());
+
+            if (parsedEntries.isEmpty()) {
+                review.setStatus(ReviewStatus.FAILED);
+                review.setNote("No valid ISIN holdings detected in uploaded eCAS PDF.");
+            } else {
+                review.setStatus(ReviewStatus.COMPLETED);
+                review.setNote("Parsed " + parsedEntries.size() + " mutual fund holdings from eCAS.");
+            }
+            reviewRepo.save(review);
+            log.info("Async eCAS parsing finished for reviewId={}, status={}, entries={}",
+                    reviewId, review.getStatus(), parsedEntries.size());
+        } catch (Exception e) {
+            log.error("Async eCAS parsing failed for reviewId={}: {}", reviewId, e.getMessage(), e);
+            review.setStatus(ReviewStatus.FAILED);
+            review.setNote("eCAS parsing error: " + e.getMessage());
+            reviewRepo.save(review);
+        }
     }
 
     // Mappers

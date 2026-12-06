@@ -47,6 +47,8 @@ class PortfolioReviewServiceTest {
     private PortfolioPdfGeneratorService pdfGeneratorService;
     @Mock
     private S3Service s3Service;
+    @Mock
+    private EcasParserService ecasParserService;
 
     private PortfolioReviewService portfolioReviewService;
 
@@ -60,7 +62,8 @@ class PortfolioReviewServiceTest {
                 fundItemRepository,
                 raRepo,
                 pdfGeneratorService,
-                s3Service
+                s3Service,
+                ecasParserService
         );
     }
 

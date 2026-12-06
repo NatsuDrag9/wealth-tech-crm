@@ -3,6 +3,8 @@ package com.wealthtech.crm.modules.portfolioreview.controller;
 import java.io.IOException;
 import java.util.List;
 
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +21,7 @@ import com.wealthtech.crm.infrastructure.s3.S3Service;
 import com.wealthtech.crm.modules.portfolioreview.dto.EcasUploadResponse;
 import com.wealthtech.crm.modules.portfolioreview.dto.EligibleFundResponse;
 import com.wealthtech.crm.modules.portfolioreview.dto.PortfolioReviewResponse;
+import com.wealthtech.crm.modules.portfolioreview.service.EcasSamplePdfService;
 import com.wealthtech.crm.modules.portfolioreview.service.PortfolioReviewService;
 import com.wealthtech.crm.modules.usermanager.exception.BadRequestException;
 
@@ -33,6 +36,7 @@ public class PortfolioReviewController {
 
     private final PortfolioReviewService portfolioReviewService;
     private final S3Service s3Service;
+    private final EcasSamplePdfService ecasSamplePdfService;
 
     // Master universe & category-filtered eligible funds
     @GetMapping("/eligible-funds")
@@ -76,12 +80,12 @@ public class PortfolioReviewController {
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
-    // Upload an eCAS statement file directly to AWS S3 and return a secure pre-signed download URL
+    // Upload an eCAS statement file to AWS S3 and asynchronously parse holdings into a PortfolioReview
     @PostMapping(value = "/portfolio-reviews/ecas/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAuthority('portfolioreview:create')")
     public ResponseEntity<EcasUploadResponse> uploadEcas(
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "client_id", required = false) Long clientId
+            @RequestParam(value = "clientId", required = false) Long clientId
     ) {
         if (file == null || file.isEmpty()) {
             throw new BadRequestException("Please select an eCAS statement file to upload");
@@ -89,27 +93,55 @@ public class PortfolioReviewController {
 
         String originalFilename = file.getOriginalFilename();
         String safeFilename = originalFilename != null ? originalFilename.replaceAll("[^a-zA-Z0-9._-]", "_") : "statement.pdf";
-        String s3Key = "ecas/" + (clientId != null ? clientId : "common") + "/" + System.currentTimeMillis() + "_" + safeFilename;
+        if (!safeFilename.toLowerCase().endsWith(".pdf")
+                && (file.getContentType() == null || !file.getContentType().toLowerCase().contains("pdf"))) {
+            throw new BadRequestException("Only PDF files are supported for eCAS upload");
+        }
 
+        byte[] fileBytes;
         try {
-            s3Service.uploadFile(s3Key, file.getBytes(), file.getContentType());
+            fileBytes = file.getBytes();
         } catch (IOException e) {
             throw new BadRequestException("Failed to read eCAS file contents");
+        }
+
+        String s3Key = "ecas/" + (clientId != null ? clientId : "common") + "/" + System.currentTimeMillis() + "_" + safeFilename;
+        try {
+            s3Service.uploadFile(s3Key, fileBytes, file.getContentType());
         } catch (Exception e) {
-            log.warn("S3 upload for eCAS file failed: {}. Continuing.", e.getMessage());
+            log.warn("S3 upload for eCAS file failed: {}. Continuing with async parsing.", e.getMessage());
+        }
+
+        Long portfolioReviewId = portfolioReviewService.initiateEcasReview(clientId, s3Key, originalFilename);
+        if (portfolioReviewId != null) {
+            portfolioReviewService.processEcasAsync(portfolioReviewId, fileBytes);
         }
 
         String presignedUrl = s3Service.generatePresignedGetUrl(s3Key);
 
         EcasUploadResponse response = new EcasUploadResponse(
-                "SUCCESS",
-                "eCAS statement file successfully uploaded to S3",
+                "PROCESSING",
+                portfolioReviewId != null
+                        ? "eCAS uploaded and queued for asynchronous parsing"
+                        : "eCAS statement file successfully uploaded to S3",
                 clientId,
                 originalFilename,
                 s3Key,
-                presignedUrl
+                presignedUrl,
+                portfolioReviewId
         );
 
-        return ResponseEntity.ok(response);
+        return ResponseEntity.status(portfolioReviewId != null ? HttpStatus.ACCEPTED : HttpStatus.OK).body(response);
+    }
+
+    // Generate a dynamic realistic sample eCAS PDF for testing upload & RAG
+    @PostMapping("/portfolio-reviews/ecas/generate-sample")
+    @PreAuthorize("hasAuthority('portfolioreview:create')")
+    public ResponseEntity<byte[]> generateSampleEcas() {
+        EcasSamplePdfService.GeneratedSampleEcas sample = ecasSamplePdfService.generateSampleEcasPdf();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_PDF);
+        headers.setContentDisposition(ContentDisposition.attachment().filename(sample.filename()).build());
+        return ResponseEntity.ok().headers(headers).body(sample.pdfBytes());
     }
 }

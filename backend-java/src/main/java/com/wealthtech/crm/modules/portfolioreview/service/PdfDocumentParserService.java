@@ -24,6 +24,25 @@ import lombok.extern.slf4j.Slf4j;
 public class PdfDocumentParserService {
 
     /**
+     * Extracts text page-by-page from an in-memory PDF byte array.
+     *
+     * @param pdfBytes raw PDF bytes
+     * @param sourceName descriptive label for logging
+     * @return list of ExtractedPdfPage records containing page number and text
+     */
+    public List<ExtractedPdfPage> extractPages(byte[] pdfBytes, String sourceName) {
+        if (pdfBytes == null || pdfBytes.length == 0) {
+            return Collections.emptyList();
+        }
+        try (PDDocument document = Loader.loadPDF(pdfBytes)) {
+            return extractPagesFromDocument(document, sourceName != null ? sourceName : "in-memory.pdf");
+        } catch (IOException e) {
+            log.error("Failed to parse PDF bytes '{}': {}", sourceName, e.getMessage(), e);
+            return Collections.emptyList();
+        }
+    }
+
+    /**
      * Extracts text page-by-page from the provided PDF file.
      *
      * @param pdfFile the source PDF file
@@ -35,30 +54,33 @@ public class PdfDocumentParserService {
             return Collections.emptyList();
         }
 
-        List<ExtractedPdfPage> pages = new ArrayList<>();
         try (PDDocument document = Loader.loadPDF(pdfFile)) {
-            int totalPages = document.getNumberOfPages();
-            PDFTextStripper stripper = new PDFTextStripper();
-
-            for (int pageNum = 1; pageNum <= totalPages; pageNum++) {
-                stripper.setStartPage(pageNum);
-                stripper.setEndPage(pageNum);
-                String pageText = stripper.getText(document);
-
-                if (pageText != null) {
-                    String cleaned = cleanExtractedText(pageText);
-                    if (!cleaned.isBlank()) {
-                        pages.add(new ExtractedPdfPage(pageNum, cleaned));
-                    }
-                }
-            }
-
-            log.info("Extracted {} text pages from PDF: {}", pages.size(), pdfFile.getName());
-
+            return extractPagesFromDocument(document, pdfFile.getName());
         } catch (IOException e) {
             log.error("Failed to parse PDF document '{}': {}", pdfFile.getAbsolutePath(), e.getMessage(), e);
+            return Collections.emptyList();
+        }
+    }
+
+    private List<ExtractedPdfPage> extractPagesFromDocument(PDDocument document, String label) throws IOException {
+        List<ExtractedPdfPage> pages = new ArrayList<>();
+        int totalPages = document.getNumberOfPages();
+        PDFTextStripper stripper = new PDFTextStripper();
+
+        for (int pageNum = 1; pageNum <= totalPages; pageNum++) {
+            stripper.setStartPage(pageNum);
+            stripper.setEndPage(pageNum);
+            String pageText = stripper.getText(document);
+
+            if (pageText != null) {
+                String cleaned = cleanExtractedText(pageText);
+                if (!cleaned.isBlank()) {
+                    pages.add(new ExtractedPdfPage(pageNum, cleaned));
+                }
+            }
         }
 
+        log.info("Extracted {} text pages from PDF: {}", pages.size(), label);
         return pages;
     }
 
