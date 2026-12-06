@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,7 +16,10 @@ import com.wealthtech.crm.modules.customer.entity.Client;
 import com.wealthtech.crm.modules.customer.entity.ClientProfile;
 import com.wealthtech.crm.modules.customer.repository.ClientRepository;
 import com.wealthtech.crm.modules.portfolioreview.dto.*;
+import com.wealthtech.crm.modules.portfolioreview.entity.PortfolioEntry;
+import com.wealthtech.crm.modules.portfolioreview.entity.PortfolioReview;
 import com.wealthtech.crm.modules.portfolioreview.entity.RagConversationTurn;
+import com.wealthtech.crm.modules.portfolioreview.repository.PortfolioReviewRepository;
 import com.wealthtech.crm.modules.portfolioreview.repository.RagConversationTurnRepository;
 
 import io.micrometer.core.instrument.Counter;
@@ -46,6 +50,7 @@ public class RagSynthesisService {
     private final PiiProtectionGateway piiProtectionGateway;
     private final ClientRepository clientRepository;
     private final RagConversationTurnRepository turnRepository;
+    private final PortfolioReviewRepository portfolioReviewRepository;
     private final MeterRegistry meterRegistry;
 
     private final int defaultTopK;
@@ -61,6 +66,25 @@ public class RagSynthesisService {
             ClientRepository clientRepository,
             RagConversationTurnRepository turnRepository,
             MeterRegistry meterRegistry,
+            int defaultTopK,
+            double defaultSimilarityThreshold,
+            double defaultTemperature,
+            int maxHistoryTurns) {
+        this(retrievalService, queryRefinerService, generationService, piiProtectionGateway,
+                clientRepository, turnRepository, null, meterRegistry,
+                defaultTopK, defaultSimilarityThreshold, defaultTemperature, maxHistoryTurns);
+    }
+
+    @Autowired
+    public RagSynthesisService(
+            RagRetrievalService retrievalService,
+            RagQueryRefinerService queryRefinerService,
+            GeminiGenerationService generationService,
+            PiiProtectionGateway piiProtectionGateway,
+            ClientRepository clientRepository,
+            RagConversationTurnRepository turnRepository,
+            PortfolioReviewRepository portfolioReviewRepository,
+            MeterRegistry meterRegistry,
             @Value("${rag.top-k:5}") int defaultTopK,
             @Value("${rag.similarity-threshold:0.65}") double defaultSimilarityThreshold,
             @Value("${gemini.generation-temperature:0.1}") double defaultTemperature,
@@ -71,6 +95,7 @@ public class RagSynthesisService {
         this.piiProtectionGateway = piiProtectionGateway;
         this.clientRepository = clientRepository;
         this.turnRepository = turnRepository;
+        this.portfolioReviewRepository = portfolioReviewRepository;
         this.meterRegistry = meterRegistry;
         this.defaultTopK = defaultTopK;
         this.defaultSimilarityThreshold = defaultSimilarityThreshold;
@@ -161,8 +186,18 @@ public class RagSynthesisService {
             }
         }
 
-        // 4. Defensive Degradation if Evidence Remains Insufficient
-        if (!retrievalResponse.isSufficient() || retrievalResponse.evidenceChunks().isEmpty()) {
+        // 4. Fetch Structured Client Portfolio Context (PII-tokenized, never vectorized)
+        RetrievedEvidenceChunk portfolioChunk = buildPiiSafePortfolioChunk(request.clientId(), client, profile);
+        List<RetrievedEvidenceChunk> combinedEvidence = new ArrayList<>();
+        if (portfolioChunk != null) {
+            combinedEvidence.add(portfolioChunk);
+        }
+        if (retrievalResponse.evidenceChunks() != null) {
+            combinedEvidence.addAll(retrievalResponse.evidenceChunks());
+        }
+
+        // 5. Defensive Degradation if Neither PDF Evidence Nor Client Portfolio Exists
+        if ((!retrievalResponse.isSufficient() || retrievalResponse.evidenceChunks().isEmpty()) && portfolioChunk == null) {
             Counter.builder("rag_synthesis_total")
                     .tag("grounded", "false")
                     .register(meterRegistry)
@@ -198,7 +233,7 @@ public class RagSynthesisService {
 
         String groundedPrompt = assembleGroundedPrompt(
                 tokenizedQuery.sanitizedText(),
-                retrievalResponse.evidenceChunks(),
+                combinedEvidence,
                 historyWindow
         );
 
@@ -229,7 +264,7 @@ public class RagSynthesisService {
         persistTurn(conversationId, nextTurnIndex, request.query(), rehydratedAnswer, isGrounded, request.clientId());
 
         // 10. Format Citations List
-        List<String> citations = extractCitations(retrievalResponse.evidenceChunks());
+        List<String> citations = extractCitations(combinedEvidence);
         long totalLatencyMs = System.currentTimeMillis() - totalStartTime;
 
         String statusMessage = isGrounded
@@ -245,12 +280,71 @@ public class RagSynthesisService {
                 queryWasRefined,
                 retrievalResponse.ragSimilarityScore(),
                 citations,
-                retrievalResponse.evidenceChunks(),
+                combinedEvidence,
                 retrievalLatencyMs,
                 synthesisLatencyMs,
                 totalLatencyMs,
                 statusMessage
         );
+    }
+
+    private RetrievedEvidenceChunk buildPiiSafePortfolioChunk(Long clientId, Client client, ClientProfile profile) {
+        if (clientId == null || portfolioReviewRepository == null) {
+            return null;
+        }
+        try {
+            PortfolioReview review = portfolioReviewRepository.findTopByClientIdOrderByCreatedAtDesc(clientId)
+                    .filter(r -> r.getEntries() != null && !r.getEntries().isEmpty())
+                    .orElse(null);
+            if (review == null) {
+                return null;
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("Client Portfolio Summary (Status: ").append(review.getStatus()).append("):\n");
+            sb.append("- Total Invested: INR ").append(review.getTotalInvested()).append('\n');
+            sb.append("- Total Current Value: INR ").append(review.getTotalCurrentValue()).append('\n');
+            sb.append("- Total Gain/Loss: INR ").append(review.getTotalGain())
+                    .append(" (").append(review.getGainPercentage()).append("%)\n");
+            sb.append("- Overall CAGR: ").append(review.getCagr()).append("%\n");
+            sb.append("Holdings (").append(review.getEntries().size()).append(" schemes):\n");
+
+            List<PortfolioEntry> entries = review.getEntries();
+            for (int i = 0; i < entries.size(); i++) {
+                PortfolioEntry e = entries.get(i);
+                sb.append(i + 1).append(". ").append(e.getFundName())
+                        .append(" (ISIN: ").append(e.getIsin()).append(")")
+                        .append(" | Units: ").append(e.getUnits())
+                        .append(" | Purchase NAV: INR ").append(e.getPurchaseNav())
+                        .append(" | Current NAV: INR ").append(e.getCurrentNav())
+                        .append(" | Invested: INR ").append(e.getInvestedAmount())
+                        .append(" | Current Value: INR ").append(e.getCurrentValue())
+                        .append(" | Gain: INR ").append(e.getGain())
+                        .append(" | Abs Return: ").append(e.getAbsReturnPct()).append('%')
+                        .append(" | CAGR: ").append(e.getCagrPct()).append('%')
+                        .append(" | Holding Days: ").append(e.getHoldingDays())
+                        .append(" | Action: ").append(e.getAction())
+                        .append('\n');
+            }
+
+            PiiTokenizationResult sanitized = piiProtectionGateway.tokenize(sb.toString().trim(), client, profile);
+            return new RetrievedEvidenceChunk(
+                    review.getId(),
+                    "PORTFOLIO",
+                    "Client Portfolio Holdings (Structured DB)",
+                    "CLIENT_PORTFOLIO",
+                    null,
+                    null,
+                    0,
+                    sanitized.sanitizedText(),
+                    1.0,
+                    null,
+                    review.getCreatedAt()
+            );
+        } catch (Exception e) {
+            log.warn("Failed to load structured client portfolio context for RAG (clientId={}): {}", clientId, e.getMessage());
+            return null;
+        }
     }
 
     private void persistTurn(String conversationId, int turnIndex, String query, String answer, boolean isGrounded, Long clientId) {

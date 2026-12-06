@@ -2,14 +2,18 @@ package com.wealthtech.crm.modules.portfolioreview.service;
 
 import java.util.*;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.wealthtech.crm.infrastructure.ai.GeminiEmbeddingService;
 import com.wealthtech.crm.modules.portfolioreview.dto.*;
 import com.wealthtech.crm.modules.portfolioreview.entity.EligibleFund;
+import com.wealthtech.crm.modules.portfolioreview.entity.PortfolioEntry;
+import com.wealthtech.crm.modules.portfolioreview.entity.PortfolioReview;
 import com.wealthtech.crm.modules.portfolioreview.repository.EligibleFundRepository;
 import com.wealthtech.crm.modules.portfolioreview.repository.FundDocumentEmbeddingRepository;
+import com.wealthtech.crm.modules.portfolioreview.repository.PortfolioReviewRepository;
 import com.wealthtech.crm.modules.riskappetite.entity.RiskAssessment;
 import com.wealthtech.crm.modules.riskappetite.enums.AssessmentStatus;
 import com.wealthtech.crm.modules.riskappetite.repository.RaRepository;
@@ -30,6 +34,7 @@ public class RagRetrievalService {
     private final FundDocumentEmbeddingRepository embeddingRepository;
     private final EligibleFundRepository eligibleFundRepository;
     private final RaRepository raRepository;
+    private final PortfolioReviewRepository portfolioReviewRepository;
     private final GeminiEmbeddingService embeddingService;
     private final MeterRegistry meterRegistry;
     private final double defaultSimilarityThreshold;
@@ -40,10 +45,23 @@ public class RagRetrievalService {
             RaRepository raRepository,
             GeminiEmbeddingService embeddingService,
             MeterRegistry meterRegistry,
+            double defaultSimilarityThreshold) {
+        this(embeddingRepository, eligibleFundRepository, raRepository, null, embeddingService, meterRegistry, defaultSimilarityThreshold);
+    }
+
+    @Autowired
+    public RagRetrievalService(
+            FundDocumentEmbeddingRepository embeddingRepository,
+            EligibleFundRepository eligibleFundRepository,
+            RaRepository raRepository,
+            PortfolioReviewRepository portfolioReviewRepository,
+            GeminiEmbeddingService embeddingService,
+            MeterRegistry meterRegistry,
             @org.springframework.beans.factory.annotation.Value("${rag.similarity-threshold:0.65}") double defaultSimilarityThreshold) {
         this.embeddingRepository = embeddingRepository;
         this.eligibleFundRepository = eligibleFundRepository;
         this.raRepository = raRepository;
+        this.portfolioReviewRepository = portfolioReviewRepository;
         this.embeddingService = embeddingService;
         this.meterRegistry = meterRegistry;
         this.defaultSimilarityThreshold = defaultSimilarityThreshold;
@@ -98,8 +116,21 @@ public class RagRetrievalService {
             return request.candidateIsins();
         }
 
-        // Infer candidate funds from client's risk assessment profile
+        // Infer candidate funds from client's held PortfolioReview ISINs + risk assessment profile
         if (request.clientId() != null) {
+            Set<String> heldIsins = new LinkedHashSet<>();
+            if (portfolioReviewRepository != null) {
+                portfolioReviewRepository.findTopByClientIdOrderByCreatedAtDesc(request.clientId())
+                        .filter(review -> review.getEntries() != null && !review.getEntries().isEmpty())
+                        .ifPresent(review -> {
+                            for (PortfolioEntry entry : review.getEntries()) {
+                                if (entry.getIsin() != null && !entry.getIsin().isBlank()) {
+                                    heldIsins.add(entry.getIsin().trim().toUpperCase());
+                                }
+                            }
+                        });
+            }
+
             Optional<RiskAssessment> assessmentOpt = raRepository.findTopByClientIdAndStatusOrderByCompletedAtDesc(
                     request.clientId(),
                     AssessmentStatus.COMPLETED
@@ -108,9 +139,23 @@ public class RagRetrievalService {
             if (assessmentOpt.isPresent()) {
                 RiskAssessment assessment = assessmentOpt.get();
                 List<EligibleFund> funds = eligibleFundRepository.findByScoreCategoryAndIsActiveTrue(assessment.getScoreCategory());
-                log.info("Resolved {} candidate funds for client {} with risk category {}",
-                        funds.size(), request.clientId(), assessment.getScoreCategory());
-                return funds.stream().map(EligibleFund::getIsin).toList();
+                Set<String> combined = new LinkedHashSet<>(heldIsins);
+                funds.stream().map(EligibleFund::getIsin).filter(Objects::nonNull).forEach(combined::add);
+                log.info("Resolved {} candidate funds ({} held + {} risk-matched) for client {} ({})",
+                        combined.size(), heldIsins.size(), funds.size(), request.clientId(), assessment.getScoreCategory());
+                if (!combined.isEmpty()) {
+                    return new ArrayList<>(combined);
+                }
+            }
+
+            if (!heldIsins.isEmpty()) {
+                Set<String> combined = new LinkedHashSet<>(heldIsins);
+                eligibleFundRepository.findAll().stream()
+                        .filter(EligibleFund::getIsActive)
+                        .map(EligibleFund::getIsin)
+                        .filter(Objects::nonNull)
+                        .forEach(combined::add);
+                return new ArrayList<>(combined);
             }
         }
 
