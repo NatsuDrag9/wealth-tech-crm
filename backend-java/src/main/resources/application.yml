@@ -6,7 +6,7 @@ spring:
     name: wealth-tech-crm-java
   
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/wealth_tech_crm_db}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/wealth_tech_crm_db}
     username: ${SPRING_DATASOURCE_USERNAME:postgres}
     password: ${SPRING_DATASOURCE_PASSWORD:postgres}
     driver-class-name: org.postgresql.Driver
@@ -23,7 +23,7 @@ spring:
     hibernate:
       ddl-auto: update
       # Automatically creates/updates DB tables in dev mode
-    show-sql: true
+    show-sql: false
     properties:
       hibernate:
         format_sql: true
@@ -76,6 +76,8 @@ management:
 gemini:
   api-key: ${GEMINI_API_KEY:}
   api-base-url: ${GEMINI_API_BASE_URL:https://generativelanguage.googleapis.com/v1beta/models}
+  embedding-provider: ${EMBEDDING_PROVIDER:local}
+  local-embedding-model: ${LOCAL_EMBEDDING_MODEL:BAAI/bge-base-en-v1.5}
   embedding-model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
   generation-model: ${GEMINI_GENERATION_MODEL:gemini-3.8-flash}
   generation-temperature: ${GEMINI_GENERATION_TEMPERATURE:0.1}

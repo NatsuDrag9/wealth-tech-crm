@@ -161,6 +161,23 @@
 			<artifactId>mcp</artifactId>
 			<version>0.7.0</version>
 		</dependency>
+
+		<!-- Deep Java Library (DJL) + ONNX Runtime + HuggingFace Tokenizers for local 768-dim embeddings -->
+		<dependency>
+			<groupId>ai.djl</groupId>
+			<artifactId>api</artifactId>
+			<version>0.31.1</version>
+		</dependency>
+		<dependency>
+			<groupId>ai.djl.huggingface</groupId>
+			<artifactId>tokenizers</artifactId>
+			<version>0.31.1</version>
+		</dependency>
+		<dependency>
+			<groupId>ai.djl.onnxruntime</groupId>
+			<artifactId>onnxruntime-engine</artifactId>
+			<version>0.31.1</version>
+		</dependency>
 	</dependencies>
 
 	<dependencyManagement>

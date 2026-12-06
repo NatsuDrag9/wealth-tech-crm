@@ -73,4 +73,27 @@ class GeminiEmbeddingServiceTest {
             assertThat(val).isEqualTo(0.0f);
         }
     }
+
+    @Test
+    @DisplayName("Should return normalized 768-dimensional vector when configured for local ONNX provider")
+    void testLocalOnnxProviderReturnsNormalized768DimVector() {
+        GeminiEmbeddingService localService = new GeminiEmbeddingService(
+                "",
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "gemini-embedding-001",
+                "local",
+                "BAAI/bge-base-en-v1.5",
+                resilienceProperties,
+                meterRegistry
+        );
+
+        float[] embedding = localService.getEmbedding("Parag Parikh Flexi Cap Fund Direct Growth");
+        assertThat(embedding).hasSize(768);
+
+        double sumSquares = 0.0;
+        for (float val : embedding) {
+            sumSquares += val * val;
+        }
+        assertThat(Math.sqrt(sumSquares)).isBetween(0.95, 1.05);
+    }
 }
